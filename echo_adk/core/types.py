@@ -625,7 +625,25 @@ class Proof:
             for env in events
             if env.kind == "cap" and env.capability
         )
-        return cls(run_id, lease_id, cls.hash_events(events), actions, tuple(artifacts), tuple(receipts), verdict)
+        derived_artifacts = list(artifacts)
+        seen_artifact_ids = {a.get("artifact_id") for a in derived_artifacts if isinstance(a, Mapping)}
+        for env in events:
+            if env.kind == "artifact" and env.verdict == "allowed" and env.ok and env.data.get("op") == "put":
+                aid = env.data.get("artifact_id")
+                if isinstance(aid, str) and aid not in seen_artifact_ids:
+                    derived_artifacts.append(
+                        {
+                            "artifact_id": aid,
+                            "name": env.data.get("name"),
+                            "content_type": env.data.get("content_type"),
+                            "size": env.data.get("size"),
+                            "sha256": env.data.get("sha256"),
+                            "backend": env.data.get("backend"),
+                            "key": env.data.get("key"),
+                        }
+                    )
+                    seen_artifact_ids.add(aid)
+        return cls(run_id, lease_id, cls.hash_events(events), actions, tuple(derived_artifacts), tuple(receipts), verdict)
 
     def to_dict(self) -> dict[str, Any]:
         return {

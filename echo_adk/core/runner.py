@@ -20,12 +20,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .broker import Broker, BrokerError
 from .ledger import Ledger, MemoryStore
 from .log import get_logger
+from .memory_bridge import MemoryBridgeError
 from .models import Model, ProviderUnavailable
+
+if TYPE_CHECKING:
+    from .memory_bridge import EchoMemoryService
 from .policy import ALLOWED, DENIED, GATED, CapabilityRegistry, Policy
 from .redact import redact, redact_value
 from .types import (
@@ -180,6 +184,7 @@ class Runner:
         *,
         ledger: Optional[Ledger] = None,
         memory: Optional[MemoryStore] = None,
+        memory_bridge: Optional[EchoMemoryService] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.model = model
@@ -187,6 +192,7 @@ class Runner:
         self.registry = registry or CapabilityRegistry.builtin()
         self.ledger = ledger
         self.memory = memory
+        self.memory_bridge = memory_bridge
         self._clock = clock
 
     def run(
@@ -216,6 +222,7 @@ class Runner:
         started_at = now_iso()
         t0 = self._clock()
         steps: list[Envelope] = []
+        receipts: list[dict[str, Any]] = []
         status = STATUS_RUNNING
         error: Optional[dict[str, Any]] = None
         final_text: Optional[str] = None
@@ -264,6 +271,37 @@ class Runner:
                 )
             )
             status = STATUS_GATED
+        if status == STATUS_RUNNING and self.memory_bridge is not None and memory_scope and self.memory_bridge.recall_on_start:
+            try:
+                brief, recalled_count = self.memory_bridge.recall_brief(memory_scope, query=prompt, lease=lease, run_id=rid)
+            except MemoryBridgeError as exc:
+                msg = redact(str(exc))[0]
+                record(
+                    Envelope(
+                        run_id=rid,
+                        step=0,
+                        kind="memory",
+                        verdict=ALLOWED,
+                        ok=False,
+                        data={"op": "recall", "scope": memory_scope, "error": msg, "code": exc.code, "provider": exc.provider},
+                    )
+                )
+                status = STATUS_FAILED if exc.code != "gated" else STATUS_GATED
+                if status == STATUS_FAILED:
+                    error = {"code": exc.code, "message": msg, "provider": exc.provider}
+            else:
+                if brief:
+                    record(
+                        Envelope(
+                            run_id=rid,
+                            step=0,
+                            kind="memory",
+                            verdict=ALLOWED,
+                            ok=True,
+                            data={"op": "recall", "scope": memory_scope, "count": recalled_count, "chars": len(brief)},
+                        )
+                    )
+                    messages = [{"role": "user", "content": f"{brief}\n\n{prompt}"}]
         step = 0
         while status == STATUS_RUNNING and step < agent.max_steps:
             step += 1
@@ -358,10 +396,44 @@ class Runner:
                 final_text = action.text or ""
                 record(Envelope(run_id=rid, step=step, kind="final", verdict=ALLOWED, ok=True, data={"text": final_text}))
                 status = STATUS_DONE
-                if self.memory is not None and memory_scope:
-                    self.memory.append(
-                        memory_scope, {"run_id": rid, "agent": agent.name, "prompt": prompt[:2000], "text": final_text[:8000]}
-                    )
+                mem_entry = {"run_id": rid, "agent": agent.name, "prompt": prompt[:2000], "text": final_text[:8000]}
+                if self.memory_bridge is not None and memory_scope:
+                    try:
+                        mem_receipt = self.memory_bridge.append(memory_scope, mem_entry, lease=lease, run_id=rid)
+                    except MemoryBridgeError as exc:
+                        msg = redact(str(exc))[0]
+                        record(
+                            Envelope(
+                                run_id=rid,
+                                step=step,
+                                kind="memory",
+                                verdict=ALLOWED,
+                                ok=False,
+                                data={"op": "append", "scope": memory_scope, "error": msg, "code": exc.code, "provider": exc.provider},
+                            )
+                        )
+                        status = STATUS_FAILED
+                        error = {"code": exc.code, "message": msg, "provider": exc.provider}
+                    else:
+                        if mem_receipt.get("remote") is not None:
+                            receipts.append(mem_receipt["remote"])
+                        record(
+                            Envelope(
+                                run_id=rid,
+                                step=step,
+                                kind="memory",
+                                verdict=ALLOWED,
+                                ok=True,
+                                data={
+                                    "op": "append",
+                                    "scope": memory_scope,
+                                    "local_sha256": mem_receipt["local_sha256"],
+                                    "remote": mem_receipt.get("remote") is not None,
+                                },
+                            )
+                        )
+                elif self.memory is not None and memory_scope:
+                    self.memory.append(memory_scope, mem_entry)
                 break
 
             # --- policy
@@ -438,7 +510,7 @@ class Runner:
             status = STATUS_DONE
         verdict = _verdict(status, final_text is not None, error)
         lease_id = lease.lease_id if lease is not None else "0" * 32
-        proof = Proof.from_envelopes(rid, lease_id, steps, verdict)
+        proof = Proof.from_envelopes(rid, lease_id, steps, verdict, receipts=receipts)
         if self.ledger is not None:
             self.ledger.write_proof(proof)
         result = RunResult(

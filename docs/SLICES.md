@@ -27,8 +27,13 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
 - [~] **6. EchoGovernancePlugin** - `before_tool` (classification/lease), `after_tool` (redact + `untrusted:true`),
   `on_*_error` (no silent retry), `after_run` (Proof to ledger). *Missing:* `after_run` -> `echo.continuity.capture`
   + `echo.builds.log` (needs the live broker; the Proof is written locally and `receipts` stays empty).
-- [ ] **7. EchoMemoryService + EchoArtifactService** - not built. The core ships a per-scope `MemoryStore`
-  (JSONL) used by bots; Crystal/ECF search+capture and MinIO/ESH artifacts are open.
+- [~] **7. EchoMemoryService + EchoArtifactService** - `echo_adk.core.memory_bridge` delivers `EchoMemoryService`
+  (bounded, keyword-ranked, untrusted recall briefs + `CrystalHttpAdapter` loopback HTTP bridge + `BrokerContinuityAdapter`
+  governed ECF `echo.continuity.{recall,capture}` under Lease) over the zero-dep `MemoryStore` baseline;
+  `echo_adk.core.artifacts` delivers `EchoArtifactService` with `LocalArtifactBackend` and zero-dependency stdlib
+  `S3ArtifactBackend` (AWS SigV4 `PUT`/`GET`/`HEAD`/`DELETE`/presigned `GET` compatible with ANVIL MinIO, RustFS,
+  SeaweedFS, and R2), binding `Proof.artifacts` and wiping artifacts on bot deletion. *Missing:* live production
+  service acceptance on FORGE.
 - [x] **8. Skills bridge** - Agent-Skills loader/validator (`name` <= 64 kebab + dir match, `description` <= 1024,
   L1 -> L2 -> L3 references with traversal refusal); `echo-adk validate --skills-dir` reports violations.
   *Deviation:* `SkillToolset` wiring in the ADK adapter is not included; the fleet's 34 skills were not scanned in CI.
@@ -39,8 +44,12 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
 - [~] **10. Deploy slice** - `deploy/echo-adk-api.service` (User=forge, loopback :8378, MemoryHigh/Max 300/400M,
   EnvironmentFile `/etc/echo/echo-adk.env`) + `deploy/README.md`. *Missing:* the unit is not installed on
   FORGE, no CertForge submit/verdict, no Harbormaster manifest, no rollback drill, no `DatabaseSessionService`.
-- [ ] **11. Eval harness** - not built (`.evalset.json`, `tool_trajectory_avg_score`).
-- [ ] **12. TS parity ADR** - not written.
+- [x] **11. Eval harness** - `echo_adk.eval` (`EvalSet`, `EvalCase`, `ExpectedToolCall`, `EvalRunner`,
+  `tool_trajectory_score` in `exact`/`in_order`/`any_order` modes, `tool_trajectory_avg_score`, rubric checks,
+  cryptographic `Proof` verification), `echo-adk eval` CLI subcommand, golden `evals/shipped-agents.evalset.json`
+  covering all 7 shipped agents and governance refusals, enforced in CI.
+- [x] **12. TS parity ADR** - `docs/adr/0001-typescript-parity.md` establishes Python `echo-adk` as the single
+  governed runtime authority and Echo Prime TypeScript (`echo-cli`) as the frozen HTTP contract client.
 
 ## Decisions taken in this branch (open questions E.*)
 

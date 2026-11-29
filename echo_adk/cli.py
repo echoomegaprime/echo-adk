@@ -142,6 +142,44 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    from .eval import EvalRunner, load_evalsets
+
+    evalsets = load_evalsets(args.path)
+    config = _models_config(args)
+    runner = EvalRunner(
+        args.agents_dir,
+        state_dir=args.state_dir,
+        registry=_registry(args),
+        live_model_factory=(lambda model_id: build_model(model_id, config)) if args.live else None,
+        live_broker=GateBroker() if args.live else None,
+    )
+    reports = [
+        runner.evaluate(
+            es,
+            min_trajectory_score=args.min_trajectory_score,
+            min_pass_rate=args.min_pass_rate,
+        )
+        for es in evalsets
+    ]
+    if len(reports) == 1:
+        _emit(reports[0].to_dict())
+        return 0 if reports[0].ok else 1
+    overall_ok = all(r.ok for r in reports)
+    total_cases = sum(r.total_cases for r in reports)
+    avg_traj = round(sum(r.tool_trajectory_avg_score * r.total_cases for r in reports) / total_cases, 6) if total_cases else 0.0
+    _emit(
+        {
+            "ok": overall_ok,
+            "total_evalsets": len(reports),
+            "total_cases": total_cases,
+            "tool_trajectory_avg_score": avg_traj,
+            "evalsets": [r.to_dict() for r in reports],
+        }
+    )
+    return 0 if overall_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="echo-adk", description="Echo Agent Development Kit")
     parser.add_argument("--version", action="version", version=f"echo-adk {__version__}")
@@ -178,6 +216,14 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="serve one agent's capabilities as MCP tools over stdio")
     mcp.add_argument("agent")
     mcp.set_defaults(func=cmd_mcp)
+
+    ev = sub.add_parser("eval", help="run .evalset.json trajectory and rubric evaluations (exit 0 pass, 1 fail, 2 invalid)")
+    ev.add_argument("path", help="an .evalset.json file or directory containing *.evalset.json")
+    ev.add_argument("--agents-dir", default="agents")
+    ev.add_argument("--live", action="store_true", help="execute cases against live model and gate instead of scripted mocks")
+    ev.add_argument("--min-trajectory-score", type=float, default=None)
+    ev.add_argument("--min-pass-rate", type=float, default=None)
+    ev.set_defaults(func=cmd_eval)
     return parser
 
 

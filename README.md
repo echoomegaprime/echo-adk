@@ -134,17 +134,19 @@ transcript. Deliberate divergence from Grok Bots: no shared computer, no shared 
 ```
 echo_adk/
   core/     types (primitives + Envelope + Proof), policy (default-deny), models (loopback + CLI),
-            broker (gate), runner (the loop), skills (Agent Skills loader), ledger, redact, log
+            broker (gate), runner (the loop), skills (Agent Skills loader), ledger, artifacts (local + S3v4),
+            memory_bridge (Crystal + ECF), redact, log
   agents/   .json loader + strict mini-YAML subset + converter
   api/      the frozen contract: service, SQLite store, loopback ThreadingHTTPServer
   bots/     echoBots manager (scheduler, inbox, groups, daily caps)
+  eval/     .evalset.json trajectory + rubric harness (tool_trajectory_avg_score)
   mcp/      stdio JSON-RPC MCP server (tools = the agent's allowlist)
   a2a/      Agent2Agent card + echo-a2a/1.0 translator
   adk/      Google ADK adapter (optional extra): EchoModel, EchoToolset, EchoGovernancePlugin, app()
-  cli.py    echo-adk run | validate | serve | card | mcp
-agents/     knowledge-scout.json, forge-steward.json      docs/examples/knowledge-scout.yaml
+  cli.py    echo-adk run | validate | eval | serve | card | mcp
+agents/     7 shipped agent definitions                   evals/ shipped-agents.evalset.json
 deploy/     echo-adk-api.service (systemd, FORGE) + runbook
-docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 build slices, status)
+docs/       CONTRACT.md, SLICES.md, adr/0001-typescript-parity.md
 ```
 
 ## Configuration
@@ -155,7 +157,9 @@ docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 
 | `ECHO_ADK_GATE_KEY` | the gate API key; read at call time, never stored or logged | unset -> capability calls are `unavailable` |
 | `ECHO_ADK_GATE_KEY_ENV` | name of the variable that holds the key | `ECHO_ADK_GATE_KEY` |
 | `ECHO_ADK_MODEL_ENDPOINT` / `ECHO_ADK_MODEL_NAME` | loopback OpenAI-compatible endpoint and model name for `qwen-local` | `http://127.0.0.1:11441` / `qwen` |
-| `ECHO_ADK_STATE_DIR` | ledger, proofs, memory, SQLite | `~/.echo/echo-adk` |
+| `ECHO_ADK_STATE_DIR` | ledger, proofs, memory, local artifacts, SQLite | `~/.echo/echo-adk` |
+| `ECHO_ADK_ARTIFACT_ENDPOINT` / `ECHO_ADK_ARTIFACT_BUCKET` | optional zero-dep S3v4 artifact backend (ANVIL MinIO, RustFS, SeaweedFS, R2); keys read from `ECHO_ADK_ARTIFACT_ACCESS_KEY` / `ECHO_ADK_ARTIFACT_SECRET_KEY` at call time | unset -> local filesystem artifacts |
+| `ECHO_ADK_CRYSTAL_URL` | optional loopback Crystal Memory HTTP endpoint for `EchoMemoryService` | unset -> local `MemoryStore` only |
 | `ECHO_ADK_CAPS_FILE` | extra `Capability` records (or `echo.caps.detail` payloads) to extend the default-deny registry | unset |
 | `ECHO_ADK_DAILY_CAP_USD` | service-wide daily spend cap across all runs and bots | `200` |
 | `ECHO_ADK_DEBUG` | `1` for debug-level JSON logs on stderr | off |

@@ -2,6 +2,24 @@
 
 All notable changes to echo-adk. The format follows Keep a Changelog; versions follow SemVer.
 
+## [Unreleased]
+
+### Added
+- `echo_adk.core.artifacts` (Slice 7): `EchoArtifactService`, `ArtifactRef`, `LocalArtifactBackend`, and
+  zero-dependency stdlib `S3ArtifactBackend` (AWS SigV4 `AWS4-HMAC-SHA256` `PUT`/`GET`/`HEAD`/`DELETE` and
+  presigned `GET` URLs compatible with ANVIL MinIO, RustFS, SeaweedFS, and Cloudflare R2). Enforces Lease
+  binding, metadata redaction, SHA-256 readback verification, `Proof.artifacts` derivation, and artifact
+  wiping on bot deletion.
+- `echo_adk.core.memory_bridge` (Slice 7): `EchoMemoryService` wrapping `MemoryStore` with bounded untrusted
+  recall briefs, `CrystalHttpAdapter` (loopback HTTP Crystal Memory `/store` and `/recall` with `scope:` tag
+  isolation), `BrokerContinuityAdapter` (governed `echo.continuity.{recall,capture}` under Lease), and optional
+  `Runner(memory_bridge=...)` integration.
+- `echo_adk.eval` and `echo-adk eval` CLI (Slice 11): strict `.evalset.json` schema, `tool_trajectory_score`
+  (`exact`, `in_order`, `any_order`), `tool_trajectory_avg_score`, final-text rubric gates, cryptographic
+  `Proof` verification, and `evals/shipped-agents.evalset.json` wired into CI.
+- `docs/adr/0001-typescript-parity.md` (Slice 12): formal ADR keeping Python `echo-adk` as single runtime
+  authority and Echo Prime TypeScript (`echo-cli`) as client of the frozen loopback HTTP contract.
+
 ## [0.1.0] - 2026-11-04
 
 First bootstrap of the Echo Agent Development Kit (Commander order 2026-11-04).

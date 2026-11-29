@@ -19,6 +19,7 @@ from typing import Any, Optional
 from .. import PROFILE, SERVICE_NAME, __version__
 from ..agents import load_agents_dir
 from ..bots.manager import BotError, BotManager
+from ..core.artifacts import EchoArtifactService, LocalArtifactBackend
 from ..core.broker import Broker, GateBroker
 from ..core.ledger import Ledger, MemoryStore
 from ..core.log import get_logger
@@ -95,6 +96,7 @@ class AdkService:
         self.store = Store(self.state_dir)
         self.ledger = Ledger(self.state_dir)
         self.memory = MemoryStore(self.state_dir)
+        self.artifacts = EchoArtifactService(LocalArtifactBackend(self.state_dir), ledger=self.ledger)
         self.registry = registry or self._default_registry()
         self.model_factory = model_factory or (lambda model_id: build_model(model_id))
         self._broker = broker
@@ -549,12 +551,14 @@ class AdkService:
         return {"runs": [{"run_id": r["run_id"], "agent": r["agent"], "status": r["status"], "started_at": r["started_at"]} for r in rows]}
 
     def forget_run(self, run_id: str) -> None:
-        """Delete a run's ledger and proof files (used when a bot is deleted)."""
+        """Delete a run's ledger, proof, and local artifact files (used when a bot is deleted)."""
         for path in (self.state_dir / "ledger" / f"{run_id}.jsonl", self.state_dir / "proofs" / f"{run_id}.json"):
             try:
                 path.unlink()
             except FileNotFoundError:
                 pass
+        if is_id(run_id):
+            self.artifacts.delete_run(run_id)
         self._stops.pop(run_id, None)
 
     # ------------------------------------------------------------------ bots / groups (delegated)

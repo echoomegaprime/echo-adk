@@ -49,6 +49,26 @@ journalctl -u echo-adk-api -n 50 --no-pager                            # JSON li
 ss -tlnp 'sport = :8378'                                               # 127.0.0.1 only
 ```
 
+## OpenClaw chat channel (gateway host only)
+
+echoBots can talk through OpenClaw (`echo_adk.channels.openclaw`). OpenClaw is a transport: the adapter needs the
+`openclaw` CLI and the gateway on loopback, so it only works in an echo-adk process on the gateway host. On FORGE
+(this unit) leave `ECHO_ADK_OPENCLAW` unset; bot channels then read `unavailable: openclaw adapter off (...)` and the
+bots run normally.
+
+On the gateway host:
+
+```bash
+ECHO_ADK_OPENCLAW=1
+ECHO_ADK_OPENCLAW_CLI=<npm prefix>/node_modules/openclaw/openclaw.mjs   # or the npm shim; .cmd is resolved to node
+ECHO_ADK_OPENCLAW_NOTIFY=telegram:<commander chat id>                   # needs a Telegram account in openclaw.json
+ECHO_ADK_OPENCLAW_APPROVERS=telegram:<commander user id>
+```
+
+Then install `deploy/openclaw-hook/echo-adk-bridge` as an OpenClaw hook (see its `HOOK.md`) with
+`ECHO_ADK_BRIDGE_TARGETS` listing the mapped chats. Check one round trip with a throwaway chat before mapping a real
+one: `GET /bots/{id}` should show `channels[0].state = "ready"`.
+
 ## Operate
 
 | Need | Command |
@@ -59,6 +79,26 @@ ss -tlnp 'sport = :8378'                                               # 127.0.0
 | Raise/lower the service daily cap | `ECHO_ADK_DAILY_CAP_USD` (default 200) in `/etc/echo/echo-adk.env` |
 | Ledger / proofs / memory | `/var/lib/echo/echo-adk/{ledger,proofs,memory}/`, SQLite `echo-adk.sqlite3` (WAL) |
 | Rollback | `git -C /home/forge/echo-adk checkout <previous sha> && sudo systemctl restart echo-adk-api`; state is forward-compatible within 0.x |
+
+### Command line shape
+
+`--state-dir`, `--caps-file` and `--models-config` are **global** options of the CLI and go before the subcommand:
+
+```
+/usr/bin/python3 -m echo_adk.cli --state-dir /var/lib/echo/echo-adk serve --port 8378 --agents-dir /home/forge/echo-adk/agents
+```
+
+`serve`, `run` and `mcp` also accept `--state-dir` after the subcommand (same meaning, wins over the global one),
+so the older `serve --state-dir ...` form starts too. `tests/test_deploy_unit.py` parses the unit's `ExecStart`
+through the real argparse parser; a unit that would crash-loop fails CI.
+
+### Environment precedence
+
+`EnvironmentFile=-/etc/echo/echo-adk.env` is read after the unit's `Environment=` lines, so values in the env file
+override them: `ECHO_ADK_GATE_KEY` lives only there (0600/0640, never in the unit, never in git), and an
+`ECHO_GATE_URL=` line there overrides the unit default `http://127.0.0.1:8000`. The broker reads `ECHO_GATE_URL`
+when it is first used and `ECHO_ADK_GATE_KEY` on every call; a non-loopback gate additionally needs
+`ECHO_ADK_GATE_ALLOW_REMOTE=1`.
 
 Port 8378 is the contract default (Prime `adk.baseUrl`/`bots.baseUrl`). Register it in the FORGE port
 registry before enabling so the port guard does not flag it (see the FORGE port-drift note in the fleet

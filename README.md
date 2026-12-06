@@ -187,6 +187,8 @@ docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 
 | `ECHO_ADK_CAPS_FILE` | extra `Capability` records (or `echo.caps.detail` payloads) to extend the default-deny registry | unset |
 | `ECHO_ADK_HEAD_SEAT` / `ECHO_ADK_HEAD_SEAT_RESUME` | the head-seat principal that may resume bots besides the owner / `0` withdraws that authority | `echo` / on |
 | `ECHO_ADK_COMPUTER_BACKEND` | `package.module:factory` returning a `ComputerBackend`; enables `echo.adk.computer.*` for bots | unset -> bots have no computer |
+| `ECHO_ADK_API_TOKEN` (name configurable with `ECHO_ADK_API_TOKEN_ENV`) | optional bearer token for every route except `/health`; at least 24 characters; read per request, never logged | unset -> no authentication (loopback only) |
+| `ECHO_ADK_WAL_CHECKPOINT_S` | seconds between SQLite WAL checkpoints (`0` = only on close) | `300` |
 | `ECHO_ADK_DAILY_CAP_USD` | service-wide daily spend cap across all runs and bots | `200` |
 | `ECHO_ADK_DEBUG` | `1` for debug-level JSON logs on stderr | off |
 

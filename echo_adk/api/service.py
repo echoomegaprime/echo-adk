@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -52,6 +53,7 @@ MAX_LIST_RUNS = 50
 MAX_LIST_MESSAGES = 200
 # A run that was mid-model-step when the process died is started again at most this many times; a run
 # that keeps taking the service down with it is failed instead of looping.
+DEFAULT_WAL_CHECKPOINT_S = 300.0
 MAX_RECOVERY_REQUEUES = 2
 INTERRUPTED = "interrupted: "
 
@@ -68,6 +70,18 @@ class ApiError(Exception):
         body = {"error": self.code, "message": self.message}
         body.update(self.extra)
         return body
+
+
+def _wal_checkpoint_interval() -> float:
+    """Seconds between WAL checkpoints (``ECHO_ADK_WAL_CHECKPOINT_S``, default 300; 0 turns the timer off)."""
+    raw = os.environ.get("ECHO_ADK_WAL_CHECKPOINT_S", "").strip()
+    if not raw:
+        return DEFAULT_WAL_CHECKPOINT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_WAL_CHECKPOINT_S
+    return 0.0 if value <= 0 else max(5.0, min(value, 86400.0))
 
 
 def _daily_cap() -> float:
@@ -129,6 +143,8 @@ class AdkService:
         self._stops: dict[str, threading.Event] = {}
         self._lock = threading.RLock()
         self.bots = BotManager(self, tick_s=scheduler_tick_s, resume_authority=resume_authority)
+        self.wal_checkpoint_s = _wal_checkpoint_interval()
+        self._last_checkpoint = time.monotonic()
         self._boot_id = new_id()  # marks the recovery notes written by this process
         self._recovered: set[str] = set()  # run and group ids this process has already taken back
         self.last_recovery: dict[str, Any] = self.recover()
@@ -162,6 +178,20 @@ class AdkService:
             event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self.store.close()
+
+    # ------------------------------------------------------------------ housekeeping
+    def maintain(self, now: Optional[float] = None) -> Optional[dict[str, int]]:
+        """Periodic housekeeping, called from the scheduler loop: checkpoint the SQLite WAL when it is due.
+
+        Returns the checkpoint counters when one ran, else ``None``."""
+        current = time.monotonic() if now is None else now
+        if self.wal_checkpoint_s <= 0 or current - self._last_checkpoint < self.wal_checkpoint_s:
+            return None
+        self._last_checkpoint = current
+        before = self.store.wal_bytes()
+        result = self.store.checkpoint()
+        log.debug("wal_checkpoint", wal_bytes_before=before, wal_bytes_after=self.store.wal_bytes(), **result)
+        return result
 
     # ------------------------------------------------------------------ restart recovery
     def recover(self) -> dict[str, Any]:

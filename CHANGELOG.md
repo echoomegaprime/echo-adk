@@ -61,6 +61,12 @@ status code that the frozen contract already defines; additions are listed in `d
   shell, public http(s) URLs only); output beyond the inline budget is stored whole in the bot's workspace under
   `.echo/` and paged with `fs.read`. `DELETE /bots/{id}` destroys the bot's computer first and refuses (`503`)
   if it cannot. **Not shipped:** a container runtime. The interface, the governance and a fake backend are.
+- **Optional bearer token** on the loopback API, off by default: set `ECHO_ADK_API_TOKEN` (name configurable with
+  `ECHO_ADK_API_TOKEN_ENV`) and every route except `/health` needs `Authorization: Bearer <token>` (`401 gated`
+  otherwise). Read per request, compared in constant time, never logged. The bridge sends it to a loopback base
+  URL only.
+- **SQLite WAL checkpointing**: every `ECHO_ADK_WAL_CHECKPOINT_S` seconds (default 300) from the scheduler loop
+  and on close, so the database file no longer lags weeks behind its `-wal` file.
 
 ## [0.1.0] - 2026-11-04
 

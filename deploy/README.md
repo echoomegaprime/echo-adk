@@ -64,6 +64,8 @@ ss -tlnp 'sport = :8378'                                               # 127.0.0
 | Add a stand-in lane | `ECHO_ADK_MODEL_FALLBACKS='[{"endpoint":"http://127.0.0.1:<port>","model":"<tag>"}]'` in the unit; used only while the default lane's probe fails, and recorded on every model step |
 | Refuse to start on a dead lane | `--strict-lanes` on `serve` or `ECHO_ADK_LANES_STRICT=1` (exit 2 listing what is unreachable or missing). Off by default so a reboot does not crash-loop the service while Ollama is still loading |
 | Raise/lower the service daily cap | `ECHO_ADK_DAILY_CAP_USD` (default 200) in `/etc/echo/echo-adk.env` |
+| Require a token on the loopback API | put `ECHO_ADK_API_TOKEN=<random, 24+ chars>` in `/etc/echo/echo-adk.env` (never in the unit or in git) and restart; every consumer (Prime, the bridge) must then send `Authorization: Bearer <token>`. `/health` stays open. Off unless the variable is set |
+| SQLite WAL | checkpointed every `ECHO_ADK_WAL_CHECKPOINT_S` seconds (default 300) and on a clean stop, so `echo-adk.sqlite3` alone is current to within that interval |
 | Ledger / proofs / memory | `/var/lib/echo/echo-adk/{ledger,proofs,memory}/`, SQLite `echo-adk.sqlite3` (WAL) |
 | Rollback | `git -C /home/forge/echo-adk checkout <previous sha> && sudo systemctl restart echo-adk-api`; state is forward-compatible within 0.x |
 

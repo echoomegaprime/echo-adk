@@ -33,21 +33,43 @@ Safety rules baked in (see the connector doc, custom.echo-adk):
   - Test objects are named with the lyra-test- prefix.
   - A bot's daily_cost_cap_usd is at most 5 (the service refuses more).
 
-Stdlib only. No credential is read, held, or forwarded by this bridge:
-the contract service is loopback-only and reads its own gate key from
-its own environment on FORGE at call time.
+  ECHO_ADK_API_TOKEN     Only when the service has bearer auth switched on (it is
+                         off by default): the shared token, read from this
+                         environment at call time and sent as Authorization:
+                         Bearer to a loopback base URL only. The variable's name
+                         can be changed with ECHO_ADK_API_TOKEN_ENV, as on the
+                         service.
+
+Stdlib only. The bridge reads, holds and forwards no gate key and no model
+credential: the contract service is loopback-only and reads its own gate key
+from its own environment on FORGE at call time. The one optional secret it
+handles is the loopback API token described above; it is never logged, never
+returned in a tool result, and never sent to a base URL that is not loopback.
 """
 
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("ECHO_ADK_BASE", "http://127.0.0.1:8378").rstrip("/")
 ALLOW_RESUME = os.environ.get("ECHO_ADK_ALLOW_RESUME", "") == "1"
 PRINCIPAL = os.environ.get("ECHO_ADK_PRINCIPAL", "").strip().lower()
 PROTOCOL = "2024-11-05"
+
+
+def api_token_header():
+    """Authorization header for a service with bearer auth on; empty when no token is configured.
+
+    The token is sent to a loopback base URL only, so a mistyped ECHO_ADK_BASE cannot leak it."""
+    name = os.environ.get("ECHO_ADK_API_TOKEN_ENV", "").strip() or "ECHO_ADK_API_TOKEN"
+    token = os.environ.get(name, "")
+    host = (urllib.parse.urlsplit(BASE).hostname or "").lower()
+    if not token or host not in ("127.0.0.1", "localhost", "::1"):
+        return {}
+    return {"Authorization": "Bearer " + token}
 
 
 def http(method, path, body=None, params=None):
@@ -57,7 +79,7 @@ def http(method, path, body=None, params=None):
         if qs:
             url += "?" + qs
     data = None
-    headers = {}
+    headers = api_token_header()
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -69,9 +91,6 @@ def http(method, path, body=None, params=None):
         return e.code, e.read().decode()
     except Exception as e:  # connection refused, timeout, DNS
         return 0, json.dumps({"error": "unreachable", "message": str(e)})
-
-
-import urllib.parse  # noqa: E402  (used by http(); kept near use for readability)
 
 
 def result_text(status, raw):

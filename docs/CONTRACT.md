@@ -198,3 +198,12 @@ system; this family deliberately lives under `echo.adk.`.)
 credentials, no network by default, complete output) are written on the protocol. **echo-adk ships no backend that
 runs anything**: only the protocol, the broker and an in-memory fake used by the tests.
 
+### Optional bearer token (off by default)
+
+The frozen contract has no authentication and that remains the default. When the service's environment sets
+`ECHO_ADK_API_TOKEN` (the variable name is configurable with `ECHO_ADK_API_TOKEN_ENV`; the value must be at least 24
+characters), every route except `GET /health` requires `Authorization: Bearer <token>` and answers
+`401 {error:"gated", message, needs:"Authorization: Bearer <token>", how}` with a `WWW-Authenticate: Bearer` header
+otherwise, including for unknown routes. Switching it on is a change every consumer has to follow (Prime, the bridge);
+that decision is the owner's, which is why it ships off.
+

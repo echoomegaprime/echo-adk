@@ -77,7 +77,30 @@ class Store:
 
     def close(self) -> None:
         with self._lock:
+            try:
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # leave one complete database file behind
+            except sqlite3.Error:
+                pass  # closing must not fail because a checkpoint could not run
             self._db.close()
+
+    def checkpoint(self) -> dict[str, int]:
+        """Move everything in the write-ahead log into the database file and empty the log.
+
+        SQLite only checkpoints by itself once the log passes 1000 pages, and a long-lived service with
+        a quiet database can sit below that for weeks with all recent writes living in the ``-wal``
+        file alone. Returns SQLite's own counters: ``busy`` (1 when a reader blocked the truncate),
+        ``wal_frames`` and ``checkpointed_frames`` (both 0 once the log is empty)."""
+        with self._lock:
+            busy, frames, done = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        return {"busy": int(busy), "wal_frames": int(frames), "checkpointed_frames": int(done)}
+
+    def wal_bytes(self) -> int:
+        """Size of the write-ahead log file on disk (0 when it is empty or absent)."""
+        wal = self.path.with_name(self.path.name + "-wal")
+        try:
+            return wal.stat().st_size
+        except OSError:
+            return 0
 
     # ----------------------------------------------------------------- helpers
     def _next_seq(self) -> int:

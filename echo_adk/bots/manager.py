@@ -186,6 +186,10 @@ class BotManager:
                 self.tick()
             except Exception:  # keep the scheduler alive; the error is logged
                 log.error("bots_tick_failed", exc_info=True)
+            try:
+                self.service.maintain()
+            except Exception:
+                log.error("maintenance_failed", exc_info=True)
 
     # ------------------------------------------------------------------ records
     def _agent_for(self, bot: Mapping[str, Any]) -> EchoAgent:

@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS spend (
     usd REAL NOT NULL,
     PRIMARY KEY (day, scope)
 );
+CREATE TABLE IF NOT EXISTS bot_audit (
+    seq INTEGER PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    doc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bot_audit_bot_seq ON bot_audit(bot_id, seq);
 CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -170,6 +176,7 @@ class Store:
         with self._lock:
             cur = self._db.execute("DELETE FROM bots WHERE bot_id=?", (bot_id,))
             self._db.execute("DELETE FROM messages WHERE bot_id=?", (bot_id,))
+            self._db.execute("DELETE FROM bot_audit WHERE bot_id=?", (bot_id,))
             self._db.execute("DELETE FROM spend WHERE scope=?", (f"bot:{bot_id}",))
             self.compact()
             return cur.rowcount > 0
@@ -178,6 +185,17 @@ class Store:
         """Checkpoint the WAL and shrink it to zero so deleted content does not linger on disk."""
         with self._lock:
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    # ----------------------------------------------------------------- bot audit (who resumed a bot, and why)
+    def add_bot_audit(self, bot_id: str, doc: dict[str, Any]) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO bot_audit(seq, bot_id, doc) VALUES (?,?,?)", (self._next_seq(), bot_id, self._dump(doc)))
+
+    def list_bot_audit(self, bot_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        """The newest ``limit`` audit records of a bot, oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT doc FROM bot_audit WHERE bot_id=? ORDER BY seq DESC LIMIT ?", (bot_id, int(limit))).fetchall()
+        return [json.loads(r[0]) for r in reversed(rows)]
 
     # ----------------------------------------------------------------- messages
     def put_message(self, doc: dict[str, Any]) -> None:

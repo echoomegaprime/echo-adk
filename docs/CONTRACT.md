@@ -132,3 +132,20 @@ The frozen shape is `receipts:[]`; the list is now filled. One entry per capabil
 - `gate_run_id` is the gate's own `run_id` for the invocation when its answer carried one; `audit_id` as on the envelope.
 - Receipts are written to the run record as each call returns, so an interrupted run's Proof still carries them.
 
+### Resume authority (`POST /bots/{id}/resume`, `GET /bots/{id}/audit`)
+
+Owner's ruling of 2026-12-05: Echo, the head seat, may resume bots. "Bots start paused; the owner resumes" above
+becomes "the owner or the head seat resumes".
+
+- Body `{}` (the frozen call) still works and is recorded as `by:"owner"` with the reason `(no reason given)`.
+- Body `{by?:"<principal>", reason?:"<= 500 chars>"}`; `by` matches `^[a-z0-9][a-z0-9_.-]{0,63}$`. Allowed: `owner`,
+  and the head-seat principal (`ECHO_ADK_HEAD_SEAT`, default `echo`) unless `ECHO_ADK_HEAD_SEAT_RESUME=0`. A principal
+  other than `owner` must give a reason (`400 invalid` otherwise).
+- Any other principal: `403 {error:"gated", message, needs:"resume authority", how}`; the bot is unchanged.
+- `GET /bots/{id}/audit?limit=` -> `{audit:[{at, action:"resume", by, reason, allowed:bool, from:<status>, to:<status>}]}`
+  (oldest first, the newest `limit` <= 200). Refused attempts are listed with `allowed:false`. The trail is removed
+  with the bot (`DELETE` leaves nothing behind); the `bot_resume` log event in the journal is not.
+- The principal is declared by the caller, not authenticated: the service is loopback-only. It is an audited rule
+  between cooperating seats. The shared bridge reads its principal from its own environment so a model cannot choose
+  the name it is recorded under.
+

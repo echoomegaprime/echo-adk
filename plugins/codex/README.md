@@ -4,7 +4,7 @@ A Codex plugin in the `.agents/plugins` format used by the Telegram Workspace pl
 
 ## What it gives Codex
 
-The `echo-adk` MCP server (19 tools over the frozen ADK contract: health, agents, runs with Proof verdicts, echoBots) and the `echo-bots` skill with the working and safety rules.
+The `echo-adk` MCP server (20 tools over the frozen ADK contract: health, agents, runs with Proof verdicts, echoBots) and the `echo-bots` skill with the working and safety rules.
 
 ## How it connects
 
@@ -18,7 +18,7 @@ Same route as every host package: the shared bridge (`../shared/echo_adk_bridge.
 
 ## Safety rules (also in the skill)
 
-Bots start paused; **resume only on Bob's explicit word** — the bridge refuses `resume_bot` unless started with `ECHO_ADK_ALLOW_RESUME=1` for an authorized session (add under `env` in `.mcp.json` only then). Test objects use the lyra-test- prefix; capability ids are exact, never wildcards; daily cost cap at most $5 per bot. Never connect a bot to a social account or external audience without Bob's explicit order.
+Bots start paused; **Bob (the owner) or Echo, the head seat, may resume one, and no other seat** (Bob's ruling of 2026-12-05). `resume_bot` needs a reason; the bridge sends it with the session's principal (`ECHO_ADK_PRINCIPAL`, e.g. `echo`, set under `env` in the MCP config) and the service refuses any other seat and records every attempt (`bot_audit`). A session with no principal resumes nothing unless Bob authorized it with `ECHO_ADK_ALLOW_RESUME=1`. Test objects use the lyra-test- prefix; capability ids are exact, never wildcards; daily cost cap at most $5 per bot. Never connect a bot to a social account or external audience without Bob's explicit order.
 
 ## Verification status
 

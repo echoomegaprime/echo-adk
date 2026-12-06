@@ -4,7 +4,7 @@ A Claude plugin in the same format as the Lyra plugin (`~/workspace/lyra-plugin/
 
 ## What it gives Claude
 
-The `echo-adk` MCP server (19 tools: adk_health, list_agents, get_agent, create_agent, delete_agent, list_bots, get_bot, create_bot, delete_bot, pause_bot, resume_bot, message_bot, bot_messages, list_runs, start_run, get_run, stop_run, create_group, get_group), the `echo-bots` skill with the working and safety rules, and a read-only `/echo-bots` command that reports health plus the agent and bot lists.
+The `echo-adk` MCP server (20 tools: adk_health, list_agents, get_agent, create_agent, delete_agent, list_bots, get_bot, create_bot, delete_bot, pause_bot, resume_bot, bot_audit, message_bot, bot_messages, list_runs, start_run, get_run, stop_run, create_group, get_group), the `echo-bots` skill with the working and safety rules, and a read-only `/echo-bots` command that reports health plus the agent and bot lists.
 
 ## How it connects
 
@@ -27,7 +27,7 @@ That requires the host running Claude to have SSH access to FORGE (the fleet `fo
 
 ## Safety rules (also in the skill)
 
-Bots start paused; **resume only on Bob's explicit word** — the bridge refuses `resume_bot` unless the server is started with `ECHO_ADK_ALLOW_RESUME=1` for an authorized session (add it under `env` in `.mcp.json` only for such a session). Test objects use the lyra-test- prefix; capability ids are exact, never wildcards; a bot's daily cost cap is at most $5. Never connect a bot to a social account or external audience without Bob's explicit order.
+Bots start paused; **Bob (the owner) or Echo, the head seat, may resume one, and no other seat** (Bob's ruling of 2026-12-05). `resume_bot` needs a reason; the bridge sends it with the session's principal (`ECHO_ADK_PRINCIPAL`, e.g. `echo`, set under `env` in the MCP config) and the service refuses any other seat and records every attempt (`bot_audit`). A session with no principal resumes nothing unless Bob authorized it with `ECHO_ADK_ALLOW_RESUME=1`. Test objects use the lyra-test- prefix; capability ids are exact, never wildcards; a bot's daily cost cap is at most $5. Never connect a bot to a social account or external audience without Bob's explicit order.
 
 ## Verification status
 

@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from .. import PROFILE, SERVICE_NAME, __version__
 from ..agents import load_agents_dir
-from ..bots.manager import BotError, BotManager
+from ..bots.manager import BotError, BotManager, ResumeAuthority, ResumeRefused
 from ..core.broker import Broker, GateBroker
 from ..core.lanes import LaneMonitor, build_lane_model, monitor_from_config
 from ..core.ledger import Ledger, MemoryStore
@@ -95,6 +95,7 @@ class AdkService:
         scheduler_tick_s: float = 2.0,
         lanes: Optional[LaneMonitor] = None,
         models_config: Optional[Mapping[str, Any]] = None,
+        resume_authority: Optional[ResumeAuthority] = None,
     ) -> None:
         self.agents_dir = Path(agents_dir)
         self.state_dir = Path(state_dir)
@@ -120,7 +121,7 @@ class AdkService:
         self._executor = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="echo-adk-run")
         self._stops: dict[str, threading.Event] = {}
         self._lock = threading.RLock()
-        self.bots = BotManager(self, tick_s=scheduler_tick_s)
+        self.bots = BotManager(self, tick_s=scheduler_tick_s, resume_authority=resume_authority)
         self._boot_id = new_id()  # marks the recovery notes written by this process
         self._recovered: set[str] = set()  # run and group ids this process has already taken back
         self.last_recovery: dict[str, Any] = self.recover()
@@ -786,6 +787,17 @@ class AdkService:
             return self.bots.create_bot(body)
         except BotError as exc:
             raise ApiError(400, "invalid", str(exc))
+
+    def resume_bot(self, bot_id: str, body: Any = None) -> dict[str, Any]:
+        try:
+            return self.bots.resume(bot_id, body)
+        except ResumeRefused as exc:
+            raise ApiError(403, "gated", str(exc), needs=exc.needs, how=exc.how)
+        except BotError as exc:
+            raise ApiError(400, "invalid", str(exc))
+
+    def bot_audit(self, bot_id: str, limit: Any) -> dict[str, Any]:
+        return self.bots.audit(bot_id, _limit(limit, MAX_LIST_MESSAGES))
 
     def message_bot(self, bot_id: str, body: Any) -> dict[str, Any]:
         try:

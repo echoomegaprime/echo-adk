@@ -48,6 +48,7 @@ ROUTES: list[Route] = [
     ("DELETE", re.compile(rf"^/bots/{ID}$"), "delete_bot"),
     ("POST", re.compile(rf"^/bots/{ID}/message$"), "message_bot"),
     ("GET", re.compile(rf"^/bots/{ID}/messages$"), "bot_messages"),
+    ("GET", re.compile(rf"^/bots/{ID}/audit$"), "bot_audit"),
     ("POST", re.compile(r"^/groups$"), "create_group"),
     ("GET", re.compile(rf"^/groups/{ID}$"), "get_group"),
 ]
@@ -184,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "get_bot":
             return 200, service.bots.get_bot(params["id"])
         if name == "resume_bot":
-            return 200, service.bots.resume(params["id"])
+            return 200, service.resume_bot(params["id"], body)
         if name == "pause_bot":
             return 200, service.bots.pause(params["id"])
         if name == "delete_bot":
@@ -193,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
             return 202, service.message_bot(params["id"], body)
         if name == "bot_messages":
             return 200, service.bot_messages(params["id"], self._one(query, "since"), self._one(query, "limit"))
+        if name == "bot_audit":
+            return 200, service.bot_audit(params["id"], self._one(query, "limit"))
         if name == "create_group":
             return 202, service.create_group(body)
         if name == "get_group":

@@ -46,6 +46,13 @@ status code that the frozen contract already defines; additions are listed in `d
   carried in the Proof (run record, `proofs/<run_id>.json`) and returned by `GET /runs/{id}`. Hashes are over
   redacted content. The Google ADK session's Proof carries them too. Still open from slice 6: capturing the
   Proof to ECF and the build log.
+- **Resume authority** (owner's ruling of 2026-12-05: the head seat may resume bots). `POST /bots/{id}/resume`
+  accepts `{by?, reason?}`: the owner (the default when `by` is absent, as the original call) and the configured
+  head seat (`ECHO_ADK_HEAD_SEAT`, default `echo`; `ECHO_ADK_HEAD_SEAT_RESUME=0` withdraws it) may resume; any
+  other principal gets `403 gated`. A principal other than the owner must give a reason. Every attempt, allowed
+  or refused, is recorded with who and why: `GET /bots/{id}/audit`, bridge tool `bot_audit`, log event
+  `bot_resume`. The bridge sends its own configured principal (`ECHO_ADK_PRINCIPAL`), never a tool argument.
+  `plugins/README.md` and every package's rule text now state the ruling.
 
 ## [0.1.0] - 2026-11-04
 

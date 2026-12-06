@@ -14,7 +14,7 @@ Use this skill whenever Bob asks to make, list, inspect, pause, resume, or messa
 
 ## Rules
 
-- Resume a bot only on Bob's explicit word. The bridge enforces this: `resume_bot` is refused unless the MCP server was started with ECHO_ADK_ALLOW_RESUME=1 for an authorized session. A paused bot is the safe default state.
+- Bob (the owner) or Echo, the head seat, may resume a bot; no other seat may (Bob's ruling of 2026-12-05). Call `resume_bot` with the bot_id and a reason that says why it should run now. The service decides from the session's configured principal (ECHO_ADK_PRINCIPAL on the bridge), refuses any other seat, and records every attempt with who and why; read the record with `bot_audit`. If you are not the head seat, do not try: ask Bob or Echo. A paused bot is the safe default state.
 - Never connect a bot or agent to a social account, a public page, or any external audience without Bob's explicit order.
 - Name test objects with the lyra-test- prefix so they are unmistakable in the site UI and the service state.
 - Leases and capability lists use exact capability ids only, never wildcards. Tier 2 and above capabilities need a grant reference in the run policy.

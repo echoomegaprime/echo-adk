@@ -140,7 +140,7 @@ fallback.
 unavailable`. Budgets are clamped to the agent lane and the service caps (120 calls, 5 USD, 4800 s).
 `tests/test_contract.py` asserts every route, shape and status code; Prime's stand-in mirrors it.
 
-**echoBots** are always-on governed agents: created `paused`, one Lease per turn from the bot's own template
+**echoBots** are always-on governed agents: created `paused` (the owner or the head seat resumes, each resume audited with who and why), one Lease per turn from the bot's own template
 (exact cap ids), one memory scope `bot:<id>`, `schedule.every_s >= 60`, an inbox (one run per message),
 `daily_cost_cap_usd <= 5` enforced before every turn, groups of 2..6 bots taking round-robin turns over a shared
 transcript. Deliberate divergence from Grok Bots: no shared computer, no shared shell, no shared lease, no tokens;
@@ -176,6 +176,7 @@ docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 
 | `ECHO_ADK_LANES_STRICT` | `1` = refuse to start while the default lane is unreachable or lacks its tag | off -> start `degraded` |
 | `ECHO_ADK_STATE_DIR` | ledger, proofs, memory, SQLite | `~/.echo/echo-adk` |
 | `ECHO_ADK_CAPS_FILE` | extra `Capability` records (or `echo.caps.detail` payloads) to extend the default-deny registry | unset |
+| `ECHO_ADK_HEAD_SEAT` / `ECHO_ADK_HEAD_SEAT_RESUME` | the head-seat principal that may resume bots besides the owner / `0` withdraws that authority | `echo` / on |
 | `ECHO_ADK_DAILY_CAP_USD` | service-wide daily spend cap across all runs and bots | `200` |
 | `ECHO_ADK_DEBUG` | `1` for debug-level JSON logs on stderr | off |
 

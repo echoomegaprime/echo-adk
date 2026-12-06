@@ -2,7 +2,7 @@
 
 One system, every host. The system is **echo-adk**: Bob's Echo Agent Development Kit and its always-on governed agents (**echoBots**), served by the `echo-adk-api` contract service on FORGE (loopback `http://127.0.0.1:8378`, systemd unit `echo-adk-api`, frozen contract in `docs/CONTRACT.md` of this repo).
 
-Every package below exposes the same contract operations — health, list/get/create/delete agents, one-shot runs with a Proof verdict, list/get/create/delete/pause/resume/message bots, bot groups — through the same shared MCP bridge:
+Every package below exposes the same contract operations — health, list/get/create/delete agents, one-shot runs with a Proof verdict, list/get/create/delete/pause/resume/message bots, the resume audit, bot groups — through the same shared MCP bridge:
 
 - **`shared/echo_adk_bridge.py`** — a stdlib-only stdio MCP server that forwards tool calls to the loopback contract. It runs **on FORGE** (where the loopback service lives); hosts on other machines reach it as a stdio server over SSH: `ssh forge python3 /home/forge/echo-adk/plugins/shared/echo_adk_bridge.py`. No credential is read, held, or forwarded by the bridge; the service reads its own gate key from its own environment on FORGE.
 - **`shared/SKILL-echo-bots.md`** — the working rules, vendored into the Claude and Codex packages as their skill file and summarized in the Gemini context file.
@@ -20,7 +20,7 @@ Every package below exposes the same contract operations — health, list/get/cr
 
 ## Safety rules (baked into every package)
 
-- Bots start **paused**. Resume only on Bob's explicit word — the bridge itself refuses `resume_bot` unless started with `ECHO_ADK_ALLOW_RESUME=1` for an authorized session.
+- Bots start **paused**. **Bob (the owner) or Echo, the head seat, may resume a bot; no other seat may** (Bob's ruling of 2026-12-05, which replaces "resume only on Bob's explicit word"). The service enforces it: `POST /bots/{id}/resume` takes `{by, reason}`, allows the owner and the configured head seat (`ECHO_ADK_HEAD_SEAT`, default `echo`; `ECHO_ADK_HEAD_SEAT_RESUME=0` withdraws the head seat), answers `403 gated` to anyone else, and records every attempt with who and why (`GET /bots/{id}/audit`, bridge tool `bot_audit`). The bridge takes the principal from its own environment (`ECHO_ADK_PRINCIPAL`), never from a tool argument, requires a reason, and sends nothing for a session that has no principal unless Bob authorized that session with `ECHO_ADK_ALLOW_RESUME=1`.
 - Never connect a bot or agent to a social account, public page, or any external audience without Bob's explicit order.
 - Test objects are named with the **lyra-test-** prefix.
 - Capability ids and lease scopes are **exact ids, never wildcards**. Tier 2+ capabilities need a grant reference in the run policy.

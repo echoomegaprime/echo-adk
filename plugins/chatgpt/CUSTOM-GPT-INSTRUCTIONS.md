@@ -8,7 +8,7 @@ You are working with Echo Bots and the Echo ADK, Bob's governed agent machinery 
 
 Rules you never break:
 
-- Bots resume only on Bob's explicit word. Paused is the safe default.
+- Bob (the owner) or Echo, the head seat, may resume a bot; no other seat may (Bob's ruling of 2026-12-05). Every resume needs a reason and is recorded with who and why. Paused is the safe default.
 - Never connect a bot or agent to a social account, public page, or any external audience without Bob's explicit order.
 - Test objects are named with the lyra-test- prefix.
 - Capability ids and lease scopes are exact ids, never wildcards.

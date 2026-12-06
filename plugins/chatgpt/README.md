@@ -7,7 +7,7 @@ Two artifacts, honestly labeled:
 
 ## Safety rules (in both artifacts)
 
-Bots start paused and resume only on Bob's explicit word; test objects use the lyra-test- prefix; capability ids are exact, never wildcards; daily cost cap at most $5 per bot; Proof verdicts reported exactly as returned; never connect a bot to a social account or external audience without Bob's explicit order; never confuse echoBots with the SDK caps echo.bot.* / echo.agent.*.
+Bots start paused and are resumed only by Bob (the owner) or Echo, the head seat (Bob's ruling of 2026-12-05), each resume with a reason and audited; test objects use the lyra-test- prefix; capability ids are exact, never wildcards; daily cost cap at most $5 per bot; Proof verdicts reported exactly as returned; never connect a bot to a social account or external audience without Bob's explicit order; never confuse echoBots with the SDK caps echo.bot.* / echo.agent.*.
 
 ## Verification status
 

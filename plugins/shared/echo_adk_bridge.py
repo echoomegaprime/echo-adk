@@ -11,32 +11,65 @@ Run it where the contract is reachable:
 
 Config (environment):
   ECHO_ADK_BASE          Contract base URL (default http://127.0.0.1:8378).
-  ECHO_ADK_ALLOW_RESUME  Resume gate. Bot resume is refused unless this is
-                         exactly "1". Bob's rule: bots resume only on his
-                         explicit word — set it only for an authorized
-                         session, never as a standing default.
+  ECHO_ADK_PRINCIPAL     Who this bridge session acts as when it resumes a bot,
+                         e.g. "echo" for the head seat. Sent to the service
+                         as the resume's `by`; the service decides (owner and
+                         the configured head seat may resume, nobody else) and
+                         records who and why. Taken from the environment only,
+                         never from a tool argument.
+  ECHO_ADK_ALLOW_RESUME  Owner-authorized session: exactly "1" lets a session
+                         with no principal resume on the owner's authority
+                         (recorded as by "owner"). Set it only for a session
+                         Bob has authorized, never as a standing default.
+
+Resume rule (Bob's ruling of 2026-12-05): bots start paused; Bob (the owner)
+or Echo, the head seat, may resume one; no other seat may. Every resume needs
+a reason and is audited by the service.
 
 Safety rules baked in (see the connector doc, custom.echo-adk):
   - Bots are created paused by the service; nothing here resumes one
-    without the gate above.
+    without a principal or the owner-authorized switch above.
   - Capability ids and lease scopes are exact ids, never wildcards.
   - Test objects are named with the lyra-test- prefix.
   - A bot's daily_cost_cap_usd is at most 5 (the service refuses more).
 
-Stdlib only. No credential is read, held, or forwarded by this bridge:
-the contract service is loopback-only and reads its own gate key from
-its own environment on FORGE at call time.
+  ECHO_ADK_API_TOKEN     Only when the service has bearer auth switched on (it is
+                         off by default): the shared token, read from this
+                         environment at call time and sent as Authorization:
+                         Bearer to a loopback base URL only. The variable's name
+                         can be changed with ECHO_ADK_API_TOKEN_ENV, as on the
+                         service.
+
+Stdlib only. The bridge reads, holds and forwards no gate key and no model
+credential: the contract service is loopback-only and reads its own gate key
+from its own environment on FORGE at call time. The one optional secret it
+handles is the loopback API token described above; it is never logged, never
+returned in a tool result, and never sent to a base URL that is not loopback.
 """
 
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = os.environ.get("ECHO_ADK_BASE", "http://127.0.0.1:8378").rstrip("/")
 ALLOW_RESUME = os.environ.get("ECHO_ADK_ALLOW_RESUME", "") == "1"
+PRINCIPAL = os.environ.get("ECHO_ADK_PRINCIPAL", "").strip().lower()
 PROTOCOL = "2024-11-05"
+
+
+def api_token_header():
+    """Authorization header for a service with bearer auth on; empty when no token is configured.
+
+    The token is sent to a loopback base URL only, so a mistyped ECHO_ADK_BASE cannot leak it."""
+    name = os.environ.get("ECHO_ADK_API_TOKEN_ENV", "").strip() or "ECHO_ADK_API_TOKEN"
+    token = os.environ.get(name, "")
+    host = (urllib.parse.urlsplit(BASE).hostname or "").lower()
+    if not token or host not in ("127.0.0.1", "localhost", "::1"):
+        return {}
+    return {"Authorization": "Bearer " + token}
 
 
 def http(method, path, body=None, params=None):
@@ -46,7 +79,7 @@ def http(method, path, body=None, params=None):
         if qs:
             url += "?" + qs
     data = None
-    headers = {}
+    headers = api_token_header()
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -58,9 +91,6 @@ def http(method, path, body=None, params=None):
         return e.code, e.read().decode()
     except Exception as e:  # connection refused, timeout, DNS
         return 0, json.dumps({"error": "unreachable", "message": str(e)})
-
-
-import urllib.parse  # noqa: E402  (used by http(); kept near use for readability)
 
 
 def result_text(status, raw):
@@ -81,15 +111,24 @@ def gate_refusal(tool):
             {
                 "type": "text",
                 "text": (
-                    f"{tool} refused by the bridge resume gate: bots resume only "
-                    "on Bob's explicit word. If Bob has authorized this resume, "
-                    "restart the MCP server with ECHO_ADK_ALLOW_RESUME=1 for "
-                    "this session and retry. Nothing was sent to the service."
+                    f"{tool} refused by the bridge: this session has no principal. "
+                    "Bots are resumed by Bob (the owner) or by Echo, the head seat. "
+                    "Start the MCP server with ECHO_ADK_PRINCIPAL=<seat name> so the "
+                    "service can decide and record who resumed the bot, or, for a "
+                    "session Bob has authorized, with ECHO_ADK_ALLOW_RESUME=1. "
+                    "Nothing was sent to the service."
                 ),
             }
         ],
         "isError": True,
     }
+
+
+def resume_body(reason):
+    """The resume request: who (from this bridge's environment) and why (from the caller)."""
+    if PRINCIPAL:
+        return {"by": PRINCIPAL, "reason": reason}
+    return {"by": "owner", "reason": "owner-authorized bridge session (ECHO_ADK_ALLOW_RESUME=1): " + str(reason)}
 
 
 TOOLS = [
@@ -197,17 +236,31 @@ TOOLS = [
     {
         "name": "resume_bot",
         "description": (
-            "Resume an echoBot by bot_id. GATED: Bob's rule is that bots resume only "
-            "on his explicit word. This bridge refuses the call unless the server "
-            "was started with ECHO_ADK_ALLOW_RESUME=1 for an authorized session."
+            "Resume an echoBot by bot_id, with the reason for resuming it. Bob (the owner) or "
+            "Echo, the head seat, may resume a bot; the service refuses any other seat (403 gated) "
+            "and records every attempt with who and why. Who this session is comes from the "
+            "bridge's own configuration, not from this call."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"bot_id": {"type": "string"}},
+            "properties": {
+                "bot_id": {"type": "string"},
+                "reason": {"type": "string", "description": "Why the bot is being resumed (audited, at most 500 characters)."},
+            },
+            "required": ["bot_id", "reason"],
+        },
+        "call": lambda a: http("POST", "/bots/" + a["bot_id"] + "/resume", resume_body(a["reason"])),
+        "gated": True,
+    },
+    {
+        "name": "bot_audit",
+        "description": "Who resumed (or tried to resume) an echoBot, when and why. Oldest first.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"bot_id": {"type": "string"}, "limit": {"type": "integer"}},
             "required": ["bot_id"],
         },
-        "call": lambda a: http("POST", "/bots/" + a["bot_id"] + "/resume", {}),
-        "gated": True,
+        "call": lambda a: http("GET", "/bots/" + a["bot_id"] + "/audit", params={"limit": a.get("limit")}),
     },
     {
         "name": "message_bot",
@@ -373,7 +426,7 @@ def handle(msg):
                     "isError": True,
                 },
             }
-        if tool.get("gated") and not ALLOW_RESUME:
+        if tool.get("gated") and not (PRINCIPAL or ALLOW_RESUME):
             return {"jsonrpc": "2.0", "id": mid, "result": gate_refusal(name)}
         try:
             status, raw = tool["call"](args)

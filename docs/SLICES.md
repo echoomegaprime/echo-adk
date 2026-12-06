@@ -26,7 +26,8 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
   executions in CI.
 - [~] **6. EchoGovernancePlugin** - `before_tool` (classification/lease), `after_tool` (redact + `untrusted:true`),
   `on_*_error` (no silent retry), `after_run` (Proof to ledger). *Missing:* `after_run` -> `echo.continuity.capture`
-  + `echo.builds.log` (needs the live broker; the Proof is written locally and `receipts` stays empty).
+  + `echo.builds.log` (needs the live broker; the Proof is written locally). `receipts` is filled since 2026-12-05: one receipt per
+  capability call (see `docs/CONTRACT.md`, "Receipts").
 - [ ] **7. EchoMemoryService + EchoArtifactService** - not built. The core ships a per-scope `MemoryStore`
   (JSONL) used by bots; Crystal/ECF search+capture and MinIO/ESH artifacts are open.
 - [x] **8. Skills bridge** - Agent-Skills loader/validator (`name` <= 64 kebab + dir match, `description` <= 1024,
@@ -55,3 +56,22 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
 - **echoBots divergence from Grok Bots (coordinator, 2026-11-04):** nothing shared between bots (lease, memory,
   shell, browser, credentials); `DELETE` leaves nothing behind (tested); per-bot `daily_cost_cap_usd <= 5` refuses a
   turn with `budget_exceeded`; service-wide `ECHO_ADK_DAILY_CAP_USD` default 200; single-run ceiling 5 USD.
+
+## Decisions taken on `agent/adk-perfection-20261205` (owner order 2026-12-05)
+
+- **Fallback lanes and R2 (needs the Commander's recorded confirmation).** The owner's order asked for a
+  fallback-lane list for the local model. R2 forbids *silent* fallback and retrying on another provider, so the
+  list is built to stay inside it: empty by default; loopback, credential-free lanes only; a fallback is selected
+  once before a run starts and only on a failed health probe of the default lane; the selection is recorded in
+  every model envelope (`data.lane`) and logged (`lane_fallback_used`); a call that fails mid-run still ends the
+  run `unavailable`. `SECURITY.md` R2 states this. CONTRIBUTING rule 3 asks for a Commander decision when R1-R5
+  are touched: this entry records the builder's reading of the order, not that decision.
+- **Default model lane.** `http://127.0.0.1:11434` with tag `huihui_ai/Qwen3.8-abliterated:27b` (was
+  `http://127.0.0.1:11441` / `qwen`, where nothing listened on 2026-12-05 per the audit).
+- **Per-bot computers (audit fix 5).** The capability family lives under `echo.adk.computer.*` (not `echo.bot.*`,
+  which is the gate's notification-bot registry), is served inside the ADK and bound to the run's `bot_id`. No
+  Docker backend is shipped here: the fleet already has container lifecycle code for bot computers outside this
+  repo, and a second, untested copy in a public repo would be worse than none. A backend is injected with
+  `--computer-backend module:factory`. Open: an adapter from that code to `ComputerBackend`, the unit's hardening
+  (`IPAddressDeny`, `ProtectHome`, no Docker socket) versus a backend that drives containers, and the tier values.
+

@@ -12,6 +12,8 @@ from typing import Any, Optional
 from . import __version__
 from .agents import load_agent, load_agents_dir
 from .core.broker import GateBroker
+from .core.computer import load_backend
+from .core.lanes import check_lanes, monitor_from_config
 from .core.ledger import Ledger
 from .core.log import configure, get_logger
 from .core.models import ProviderUnavailable, build_model, parse_models_config
@@ -109,15 +111,32 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
         return 2
     config = _models_config(args)
+    lanes = monitor_from_config(config)
+    # Say at start what is unreachable or missing. Strict mode refuses to start (exit 2, the problems
+    # listed); otherwise the service starts, /health reports "degraded", and the monitor keeps probing.
+    problems = check_lanes(lanes, strict=bool(args.strict_lanes or config["strict"]))
+    if problems:
+        sys.stderr.write(json.dumps({"warning": "model_lanes_unhealthy", "problems": problems}) + "\n")
+    backend_spec = args.computer_backend or os.environ.get("ECHO_ADK_COMPUTER_BACKEND", "").strip()
     service = AdkService(
         args.agents_dir,
         args.state_dir,
         registry=_registry(args),
-        model_factory=lambda model_id: build_model(model_id, config),
         workers=args.workers,
+        lanes=lanes,
+        models_config=config,
+        computer_backend=load_backend(backend_spec) if backend_spec else None,
     )
     serve(service, args.host, args.port)
     return 0
+
+
+def cmd_lanes(args: argparse.Namespace) -> int:
+    """Probe every configured model lane once and print the result. Exit 0 only when the default lane is healthy."""
+    monitor = monitor_from_config(_models_config(args))
+    statuses = monitor.probe_now()
+    _emit({**monitor.snapshot(), "problems": monitor.problems()})
+    return 0 if statuses[0].ok else 1
 
 
 def cmd_card(args: argparse.Namespace) -> int:
@@ -167,7 +186,20 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--port", type=int, default=8378)
     serve_p.add_argument("--agents-dir", default="agents")
     serve_p.add_argument("--workers", type=int, default=4)
+    serve_p.add_argument(
+        "--strict-lanes",
+        action="store_true",
+        help="refuse to start while the default model lane is unreachable or lacks its model tag (also ECHO_ADK_LANES_STRICT=1)",
+    )
+    serve_p.add_argument(
+        "--computer-backend",
+        default=None,
+        help="package.module:factory building a ComputerBackend; enables echo.adk.computer.* for bots (also ECHO_ADK_COMPUTER_BACKEND)",
+    )
     serve_p.set_defaults(func=cmd_serve)
+
+    lanes_p = sub.add_parser("lanes", help="probe the configured model lanes; exit 0 only when the default lane is healthy")
+    lanes_p.set_defaults(func=cmd_lanes)
 
     card = sub.add_parser("card", help="print the agent card (A2A by default, or echo-a2a/1.0)")
     card.add_argument("agent")

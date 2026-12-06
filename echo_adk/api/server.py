@@ -6,8 +6,10 @@ Headless: no browser, no popups, structured logs on stderr. Every response is JS
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
+import os
 import re
 import socket
 import threading
@@ -27,6 +29,33 @@ log = get_logger("http")
 MAX_BODY_BYTES = 1024 * 1024
 ID = r"(?P<id>[0-9a-f]{32})"
 NAME = r"(?P<name>[a-z0-9][a-z0-9-]{0,63})"
+
+DEFAULT_TOKEN_ENV = "ECHO_ADK_API_TOKEN"
+MIN_TOKEN_CHARS = 24
+
+
+def token_env_name() -> str:
+    """Name of the variable that holds the API token (``ECHO_ADK_API_TOKEN_ENV``, default ``ECHO_ADK_API_TOKEN``)."""
+    name = os.environ.get("ECHO_ADK_API_TOKEN_ENV", "").strip() or DEFAULT_TOKEN_ENV
+    if not name.replace("_", "").isalnum():
+        raise ValidationError("ECHO_ADK_API_TOKEN_ENV must name an environment variable")
+    return name
+
+
+def api_token() -> Optional[str]:
+    """The bearer token callers must present, or ``None`` when authentication is off (the default).
+
+    Read from the environment at call time, like the gate key: never stored on an object, never logged.
+    A token that is set but too short to be a secret is a configuration error, not "auth off"."""
+    token = os.environ.get(token_env_name(), "")
+    if not token:
+        return None
+    if len(token) < MIN_TOKEN_CHARS or token.strip() != token:
+        raise ValidationError(
+            f"the API token in {token_env_name()} must be at least {MIN_TOKEN_CHARS} characters with no surrounding space"
+        )
+    return token
+
 
 Route = tuple[str, re.Pattern[str], str]
 ROUTES: list[Route] = [
@@ -48,6 +77,7 @@ ROUTES: list[Route] = [
     ("DELETE", re.compile(rf"^/bots/{ID}$"), "delete_bot"),
     ("POST", re.compile(rf"^/bots/{ID}/message$"), "message_bot"),
     ("GET", re.compile(rf"^/bots/{ID}/messages$"), "bot_messages"),
+    ("GET", re.compile(rf"^/bots/{ID}/audit$"), "bot_audit"),
     ("POST", re.compile(r"^/groups$"), "create_group"),
     ("GET", re.compile(rf"^/groups/{ID}$"), "get_group"),
 ]
@@ -86,9 +116,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_PATCH(self) -> None:
         self._send(405, {"error": "invalid", "message": "method not allowed"})
 
+    def _authorized(self) -> bool:
+        """True when authentication is off, or the request carries the configured bearer token."""
+        expected = api_token()
+        if expected is None:
+            return True
+        scheme, _, presented = (self.headers.get("Authorization") or "").partition(" ")
+        if scheme.lower() != "bearer":
+            return False
+        return hmac.compare_digest(presented.strip().encode("utf-8"), expected.encode("utf-8"))
+
     def _send(self, status: int, payload: Any) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
+        if status == 401:
+            self.send_header("WWW-Authenticate", 'Bearer realm="echo-adk-api"')
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -119,6 +161,16 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         matched_path = False
         try:
+            # Optional shared secret (off unless the token variable is set). /health stays open: it is the
+            # identity and liveness probe and carries no run, bot or agent content.
+            if path != "/health" and not self._authorized():
+                raise ApiError(
+                    401,
+                    "gated",
+                    "this service requires a bearer token",
+                    needs="Authorization: Bearer <token>",
+                    how=f"send the token held in the service's {token_env_name()} variable; ask the owner for access",
+                )
             for verb, pattern, name in ROUTES:
                 match = pattern.match(path)
                 if not match:
@@ -155,7 +207,10 @@ class Handler(BaseHTTPRequestHandler):
         body: Any,
     ) -> tuple[int, Any]:
         if name == "health":
-            return 200, service.health()
+            body = service.health()
+            # /health stays 200 for contract consumers; a monitor that wants an HTTP signal asks ?strict=1
+            strict = (self._one(query, "strict") or "").lower() in ("1", "true", "yes")
+            return (503 if strict and body.get("status") != "ok" else 200), body
         if name == "agents":
             return 200, service.list_agents()
         if name == "agent":
@@ -181,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "get_bot":
             return 200, service.bots.get_bot(params["id"])
         if name == "resume_bot":
-            return 200, service.bots.resume(params["id"])
+            return 200, service.resume_bot(params["id"], body)
         if name == "pause_bot":
             return 200, service.bots.pause(params["id"])
         if name == "delete_bot":
@@ -190,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
             return 202, service.message_bot(params["id"], body)
         if name == "bot_messages":
             return 200, service.bot_messages(params["id"], self._one(query, "since"), self._one(query, "limit"))
+        if name == "bot_audit":
+            return 200, service.bot_audit(params["id"], self._one(query, "limit"))
         if name == "create_group":
             return 202, service.create_group(body)
         if name == "get_group":
@@ -214,6 +271,8 @@ def make_server(service: AdkService, host: str = "127.0.0.1", port: int = 8378) 
         raise ValidationError(f"echo-adk-api binds to loopback only; refused host {host!r}")
     if not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValidationError("port must be 0..65535")
+    if api_token() is not None:  # also validates the token's shape before the socket is bound
+        log.info("api_auth_enabled", token_env=token_env_name())
     server_class = type("BoundApiServer", (ApiServer,), {"service": service})
     if ":" in host:
         server_class.address_family = socket.AF_INET6

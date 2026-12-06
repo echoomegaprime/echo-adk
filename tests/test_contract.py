@@ -88,7 +88,7 @@ def test_health_identity(api):
     assert status == 200 and headers["content-type"] == "application/json"
     assert body["ok"] is True and body["service"] == "echo-adk-api" and body["profile"] == PROFILE == "ECHO_ADK"
     assert body["version"] == __version__ and re.match(r"^\d+\.\d+\.\d+", body["version"])
-    assert body["agents"] == 8 and body["bots"] == 0 and body["runs_active"] == 0
+    assert body["agents"] == 9 and body["bots"] == 0 and body["runs_active"] == 0
 
 
 def test_unknown_route_and_method(api):
@@ -119,6 +119,7 @@ def test_agents_routes(api):
         "knowledge-refresh-auditor",
         "quench-metrics",
         "temper-gpu-watch",
+        "lyra-test-goal-loop",
     }
     for agent in body["agents"]:
         assert set(agent) >= {"name", "role", "skills", "capabilities", "lane", "max_steps", "source"}
@@ -172,7 +173,11 @@ def test_run_lifecycle_shapes(api):
         and re.match(r"^[0-9a-f]{64}$", proof["events_sha256"])
     )
     assert proof["actions"] == [{"cap": "echo.caps.search", "tier": 0, "verdict": "allowed", "audit_id": "audit-1"}]
-    assert proof["artifacts"] == [] and proof["receipts"] == []
+    assert proof["artifacts"] == []
+    # one receipt per capability call that reached the broker (the frozen shape only says "receipts: []")
+    (receipt,) = proof["receipts"]
+    assert receipt["capability"] == "echo.caps.search" and receipt["status"] == "ok" and receipt["audit_id"] == "audit-1"
+    assert re.match(r"^[0-9a-f]{64}$", receipt["request_sha256"]) and re.match(r"^[0-9a-f]{64}$", receipt["response_sha256"])
 
 
 def test_run_budget_clamped_to_lane_and_service_caps(api):

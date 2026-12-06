@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS spend (
     usd REAL NOT NULL,
     PRIMARY KEY (day, scope)
 );
+CREATE TABLE IF NOT EXISTS bot_audit (
+    seq INTEGER PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    doc TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bot_audit_bot_seq ON bot_audit(bot_id, seq);
 CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -71,7 +77,30 @@ class Store:
 
     def close(self) -> None:
         with self._lock:
+            try:
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # leave one complete database file behind
+            except sqlite3.Error:
+                pass  # closing must not fail because a checkpoint could not run
             self._db.close()
+
+    def checkpoint(self) -> dict[str, int]:
+        """Move everything in the write-ahead log into the database file and empty the log.
+
+        SQLite only checkpoints by itself once the log passes 1000 pages, and a long-lived service with
+        a quiet database can sit below that for weeks with all recent writes living in the ``-wal``
+        file alone. Returns SQLite's own counters: ``busy`` (1 when a reader blocked the truncate),
+        ``wal_frames`` and ``checkpointed_frames`` (both 0 once the log is empty)."""
+        with self._lock:
+            busy, frames, done = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        return {"busy": int(busy), "wal_frames": int(frames), "checkpointed_frames": int(done)}
+
+    def wal_bytes(self) -> int:
+        """Size of the write-ahead log file on disk (0 when it is empty or absent)."""
+        wal = self.path.with_name(self.path.name + "-wal")
+        try:
+            return wal.stat().st_size
+        except OSError:
+            return 0
 
     # ----------------------------------------------------------------- helpers
     def _next_seq(self) -> int:
@@ -126,6 +155,13 @@ class Store:
             rows = self._db.execute(sql, args).fetchall()
         return [json.loads(r[0]) for r in rows]
 
+    def runs_with_status(self, statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Runs in any of ``statuses``, oldest first (restart recovery works in creation order)."""
+        marks = ",".join("?" for _ in statuses)
+        with self._lock:
+            rows = self._db.execute(f"SELECT doc FROM runs WHERE status IN ({marks}) ORDER BY seq ASC", statuses).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     def count_runs(self, status: Optional[str] = None, statuses: Optional[tuple[str, ...]] = None) -> int:
         with self._lock:
             if statuses:
@@ -163,6 +199,7 @@ class Store:
         with self._lock:
             cur = self._db.execute("DELETE FROM bots WHERE bot_id=?", (bot_id,))
             self._db.execute("DELETE FROM messages WHERE bot_id=?", (bot_id,))
+            self._db.execute("DELETE FROM bot_audit WHERE bot_id=?", (bot_id,))
             self._db.execute("DELETE FROM spend WHERE scope=?", (f"bot:{bot_id}",))
             self.compact()
             return cur.rowcount > 0
@@ -171,6 +208,17 @@ class Store:
         """Checkpoint the WAL and shrink it to zero so deleted content does not linger on disk."""
         with self._lock:
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    # ----------------------------------------------------------------- bot audit (who resumed a bot, and why)
+    def add_bot_audit(self, bot_id: str, doc: dict[str, Any]) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO bot_audit(seq, bot_id, doc) VALUES (?,?,?)", (self._next_seq(), bot_id, self._dump(doc)))
+
+    def list_bot_audit(self, bot_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        """The newest ``limit`` audit records of a bot, oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT doc FROM bot_audit WHERE bot_id=? ORDER BY seq DESC LIMIT ?", (bot_id, int(limit))).fetchall()
+        return [json.loads(r[0]) for r in reversed(rows)]
 
     # ----------------------------------------------------------------- messages
     def put_message(self, doc: dict[str, Any]) -> None:
@@ -222,6 +270,11 @@ class Store:
         with self._lock:
             row = self._db.execute("SELECT doc FROM groups WHERE group_id=?", (group_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def list_groups(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT doc FROM groups ORDER BY created_seq ASC").fetchall()
+        return [json.loads(r[0]) for r in rows]
 
     # ----------------------------------------------------------------- spend
     def add_spend(self, scope: str, usd: float, day: Optional[str] = None) -> float:

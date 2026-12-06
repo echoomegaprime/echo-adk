@@ -5,10 +5,15 @@ CLI credentials are shared across bots and survive bot deletion): echoBots share
 
 * one Lease per bot turn, minted from the bot's own ``lease`` template (exact cap ids, no ``*``)
 * one memory scope per bot: ``bot:<bot_id>``; nothing else is written
-* no shell, no browser lane, no tokens; every turn is an ordinary governed run
+* no shared shell, no shared browser, no tokens; every turn is an ordinary governed run. A bot has a computer
+  only when the service is given a ``ComputerBackend``, and then it is that bot's own
+  (``echo_adk.core.computer``: bound to the run's ``bot_id``, never chosen by the model)
 * groups (2..6 bots) exchange messages only, round-robin over a shared transcript
-* ``DELETE`` removes the bot, its messages, its runs, its ledger/proof files, its memory and its spend
-* bots are created ``paused``; the owner resumes; ``schedule.every_s >= 60``
+* ``DELETE`` removes the bot, its computer, its messages, its runs, its ledger/proof files, its memory, its
+  resume audit and its spend
+* bots are created ``paused``; the owner resumes, and so may the configured head seat (owner's ruling of
+  2026-12-05, :class:`ResumeAuthority`); every resume attempt is audited with who and why;
+  ``schedule.every_s >= 60``
 * per-bot ``daily_cost_cap_usd <= 5`` is enforced before every turn (``budget_exceeded`` refusal) on top
   of the per-run budget and the service-wide daily cap
 """
@@ -16,9 +21,12 @@ CLI credentials are shared across bots and survive bot deletion): echoBots share
 from __future__ import annotations
 
 import dataclasses
+import os
+import re
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..core.log import get_logger
@@ -48,8 +56,58 @@ GROUP_MIN, GROUP_MAX = 2, 6
 MAX_TRANSCRIPT_CHARS = 6000
 
 
+OWNER = "owner"
+DEFAULT_HEAD_SEAT = "echo"
+PRINCIPAL = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+MAX_REASON_CHARS = 500
+NO_REASON = "(no reason given)"
+
+
 class BotError(ValidationError):
     """Invalid bot/group request (maps to HTTP 400 ``invalid``)."""
+
+
+class ResumeRefused(Exception):
+    """The named principal may not resume bots (maps to HTTP 403 ``gated``). The attempt is audited."""
+
+    def __init__(self, message: str, *, needs: str, how: str) -> None:
+        self.needs = needs
+        self.how = how
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class ResumeAuthority:
+    """Who may take a bot out of ``paused``/``error``.
+
+    The owner always may. The head seat may while ``head_seat_may_resume`` is true, which is the default
+    (owner's ruling of 2026-12-05: the head seat may resume bots). Nobody else may. Configuration:
+    ``ECHO_ADK_HEAD_SEAT`` names the head-seat principal (default ``echo``) and
+    ``ECHO_ADK_HEAD_SEAT_RESUME=0`` withdraws its authority.
+
+    The principal is the one the caller *declares* in the request body. The service is loopback-only
+    and does not authenticate callers, so this is an audited rule between cooperating seats, not a
+    defence against a hostile local process; the bridge takes the principal from its own environment,
+    never from a tool argument, so a model cannot pick the name it is audited under."""
+
+    head_seat: str = DEFAULT_HEAD_SEAT
+    head_seat_may_resume: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.head_seat, str) or not PRINCIPAL.match(self.head_seat) or self.head_seat == OWNER:
+            raise ValidationError("head seat must be a principal name matching ^[a-z0-9][a-z0-9_.-]{0,63}$ other than 'owner'")
+
+    @classmethod
+    def from_env(cls) -> ResumeAuthority:
+        seat = os.environ.get("ECHO_ADK_HEAD_SEAT", "").strip() or DEFAULT_HEAD_SEAT
+        flag = os.environ.get("ECHO_ADK_HEAD_SEAT_RESUME", "").strip().lower()
+        return cls(seat, flag not in ("0", "false", "no", "off"))
+
+    def permits(self, principal: str) -> bool:
+        return principal == OWNER or (self.head_seat_may_resume and principal == self.head_seat)
+
+    def to_dict(self) -> dict[str, object]:
+        return {"owner": True, "head_seat": self.head_seat, "head_seat_may_resume": self.head_seat_may_resume}
 
 
 def bot_lease_template(agent: EchoAgent, given: Optional[Mapping[str, Any]]) -> dict[str, Any]:
@@ -92,7 +150,15 @@ def _text(value: Any, what: str, max_len: int) -> str:
 
 
 class BotManager:
-    def __init__(self, service: AdkService, *, tick_s: float = 2.0, clock=time.time) -> None:
+    def __init__(
+        self,
+        service: AdkService,
+        *,
+        tick_s: float = 2.0,
+        clock=time.time,
+        resume_authority: Optional[ResumeAuthority] = None,
+    ) -> None:
+        self.resume_authority = resume_authority or ResumeAuthority.from_env()
         self.service = service
         self.store = service.store
         self.tick_s = tick_s
@@ -120,6 +186,10 @@ class BotManager:
                 self.tick()
             except Exception:  # keep the scheduler alive; the error is logged
                 log.error("bots_tick_failed", exc_info=True)
+            try:
+                self.service.maintain()
+            except Exception:
+                log.error("maintenance_failed", exc_info=True)
 
     # ------------------------------------------------------------------ records
     def _agent_for(self, bot: Mapping[str, Any]) -> EchoAgent:
@@ -217,14 +287,58 @@ class BotManager:
     def get_bot(self, bot_id: str) -> dict[str, Any]:
         return self._public(self._require(bot_id))
 
-    def resume(self, bot_id: str) -> dict[str, Any]:
+    def resume(self, bot_id: str, body: Any = None) -> dict[str, Any]:
+        """Resume a bot on the authority of ``body.by`` (default: the owner), recording who and why.
+
+        ``body`` is ``{}`` (the original contract call, made by the owner's UI) or ``{by?, reason?}``.
+        A principal other than the owner must give a reason. A principal without authority gets
+        :class:`ResumeRefused`; the refusal is audited too."""
+        given = {} if body is None else body
+        if not isinstance(given, Mapping):
+            raise BotError("body must be an object")
+        extra = set(given) - {"by", "reason"}
+        if extra:
+            raise BotError(f"unknown field(s) {sorted(extra)}")
+        principal = given.get("by", OWNER)
+        if not isinstance(principal, str) or not PRINCIPAL.match(principal):
+            raise BotError("by must be a principal name matching ^[a-z0-9][a-z0-9_.-]{0,63}$")
+        reason = given.get("reason")
+        if reason is None and principal == OWNER:
+            reason = NO_REASON
+        reason = " ".join(_text(reason, "reason", MAX_REASON_CHARS).split())
         with self._lock:
             bot = self._require(bot_id)
-            if bot["status"] in ("paused", "error"):
+            before = bot["status"]
+            allowed = self.resume_authority.permits(principal)
+            if allowed and before in ("paused", "error"):
                 bot["status"] = "idle"
                 bot["last_error"] = None
                 self.store.put_bot(bot)
+            record = {
+                "at": now_iso(),
+                "action": "resume",
+                "by": principal,
+                "reason": reason,
+                "allowed": allowed,
+                "from": before,
+                "to": bot["status"],
+            }
+            self.store.add_bot_audit(bot_id, record)
+        log.info("bot_resume", bot_id=bot_id, by=principal, allowed=allowed, reason=reason, **{"from": before, "to": bot["status"]})
+        if not allowed:
+            seat = self.resume_authority.head_seat
+            who = f"the owner or the head seat ({seat})" if self.resume_authority.head_seat_may_resume else "the owner"
+            raise ResumeRefused(
+                f"{principal!r} may not resume bots; only {who} may",
+                needs="resume authority",
+                how=f"ask {who} to resume this bot; the attempt was recorded",
+            )
         return self._public(bot)
+
+    def audit(self, bot_id: str, limit: int) -> dict[str, Any]:
+        """Who resumed (or tried to resume) this bot, when and why. Oldest first."""
+        self._require(bot_id)
+        return {"audit": self.store.list_bot_audit(bot_id, limit)}
 
     def pause(self, bot_id: str) -> dict[str, Any]:
         with self._lock:
@@ -240,6 +354,22 @@ class BotManager:
         """Remove every trace of the bot: record, messages, runs, ledger/proofs, memory, spend."""
         with self._lock:
             self._require(bot_id)
+            backend = self.service.computer_backend
+            if backend is not None:
+                # The bot's computer goes first: if it cannot be removed the bot is kept, so that
+                # "deleted" never means "deleted, except for a container nobody tracks any more".
+                try:
+                    backend.destroy(bot_id)
+                except Exception as exc:
+                    from ..api.service import ApiError
+
+                    log.error("bot_computer_not_destroyed", bot_id=bot_id, error=type(exc).__name__)
+                    raise ApiError(
+                        503,
+                        "unavailable",
+                        f"the bot's computer could not be removed ({type(exc).__name__}); the bot was not deleted",
+                        provider="echo-computer",
+                    ) from None
             for run in self.store.list_runs(bot_id=bot_id, limit=100000):
                 self.service.forget_run(run["run_id"])
             self.store.delete_runs_for_bot(bot_id)
@@ -334,6 +464,7 @@ class BotManager:
             log.warning("bot_turn_refused", bot_id=bot["bot_id"], run_id=run_id, reason=reason)
             return
         bot["status"] = "running"
+        bot["active_run_id"] = run_id  # restart recovery submits exactly this turn again
         bot["last_dispatch_ts"] = float(current)
         self.store.put_bot(bot)
         self.service.submit_run(run_id)
@@ -368,8 +499,14 @@ class BotManager:
             if spent:
                 self.store.add_spend(f"bot:{bot_id}", spent)
             bot["last_run_at"] = run.get("finished_at") or now_iso()
-            if run.get("status") == "failed":
-                error = run.get("error") or {}
+            bot["active_run_id"] = None
+            error = run.get("error") or {}
+            if run.get("status") == "failed" and str(error.get("message", "")).startswith("interrupted: "):
+                # A restart is not the bot's failure: it keeps the standing it had (resumed, or pausing).
+                bot["status"] = "paused" if bot.get("pause_requested") else "idle"
+                bot["pause_requested"] = False
+                bot["last_error"] = f"{error.get('code', 'failed')}: {error.get('message', '')}"[:500]
+            elif run.get("status") == "failed":
                 bot["status"] = "error"
                 bot["last_error"] = f"{error.get('code', 'failed')}: {error.get('message', '')}"[:500]
             elif bot.get("pause_requested"):
@@ -451,7 +588,13 @@ class BotManager:
         group["status"] = "running"
         self.store.put_group(group)
         failures = 0
+        spoken = {m["bot_id"] for m in group["messages"]}  # non-empty only when resuming after a restart
         for bot_id, run_id in zip(group["bots"], group["run_ids"], strict=False):
+            if bot_id in spoken:
+                earlier = self.store.get_run(run_id)
+                if earlier is None or earlier["status"] == "failed":
+                    failures += 1
+                continue
             bot = self.store.get_bot(bot_id)
             if bot is None:
                 failures += 1
@@ -463,11 +606,16 @@ class BotManager:
                 "Give your contribution as the final text."
             )
             run = self.store.get_run(run_id)
-            if run is None or run["status"] != "queued":
+            if run is None or run["status"] == "running":
                 failures += 1
                 continue
             budget_usd = float(run.get("budget", {}).get("max_cost_usd", 0.0))
-            if not self._daily_cap_ok(bot, budget_usd):
+            if run["status"] != "queued":
+                # The turn ended before a restart and its message was never written: record it now.
+                text = run.get("final_text") or f"[{run['status']}] {(run.get('error') or {}).get('message', 'no final answer')}"
+                if run["status"] == "failed":
+                    failures += 1
+            elif not self._daily_cap_ok(bot, budget_usd):
                 self.service.refuse_run(run_id, "budget_exceeded", f"daily_cost_cap_usd {bot['daily_cost_cap_usd']} reached")
                 text = "[refused] daily cost cap reached"
                 failures += 1

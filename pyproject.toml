@@ -50,6 +50,10 @@ line-length = 140
 target-version = "py310"
 src = ["echo_adk", "tests"]
 
+[tool.ruff.format]
+# the goal-loop driver is a recorded run artefact; it is linted but kept byte-for-byte as it ran
+exclude = ["goal-loop/*"]
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["B008", "B904", "UP007", "UP045"]

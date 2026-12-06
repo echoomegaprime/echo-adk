@@ -3,6 +3,7 @@
 Layout::
 
     <state_dir>/ledger/<run_id>.jsonl   one Envelope per line, append-only
+    <state_dir>/ledger/<run_id>.attempt-<n>.jsonl   an earlier attempt of a run that was re-queued after a restart
     <state_dir>/proofs/<run_id>.json    the Proof of the run
     <state_dir>/memory/<scope>.jsonl    memory records for one scope (``bot:<id>``, ``agent:<name>``)
 """
@@ -49,6 +50,26 @@ class Ledger:
                 handle.write(line + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
+
+    def rotate(self, run_id: str) -> Optional[Path]:
+        """Set the current ledger file aside as ``<run_id>.attempt-<n>.jsonl`` (nothing is deleted).
+
+        Used when an interrupted run is re-queued: the new attempt starts a fresh file so the ledger of
+        the attempt that finishes matches its Proof, and the interrupted attempt stays on disk."""
+        path = self._ledger_path(run_id)
+        with self._lock:
+            if not path.exists():
+                return None
+            number = 1
+            while (target := path.with_name(f"{run_id}.attempt-{number}.jsonl")).exists():
+                number += 1
+            os.replace(path, target)
+            return target
+
+    def files(self, run_id: str) -> list[Path]:
+        """Every ledger file of a run: the current one and any earlier attempts."""
+        current = self._ledger_path(run_id)
+        return sorted(p for p in (current, *current.parent.glob(f"{run_id}.attempt-*.jsonl")) if p.exists())
 
     def read(self, run_id: str) -> list[Envelope]:
         path = self._ledger_path(run_id)

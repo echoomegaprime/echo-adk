@@ -19,6 +19,11 @@ status code that the frozen contract already defines; additions are listed in `d
   case is recorded in the run's `interruptions`; the interrupted attempt's ledger file is kept as
   `<run_id>.attempt-<n>.jsonl`. A Lease that expired during the downtime is minted again with the same scopes
   (never one that carries a `grant_ref`).
+- **Health that tells the truth.** `GET /health` said `ok` while the model lane was dead. It now also
+  reports `status` (`ok` | `degraded`), `lanes` (per model endpoint: `reachable`, `model_present`, `error`,
+  `checked_at`, `latency_ms`) and a `recovery` summary. A background `LaneMonitor` (`echo_adk.core.lanes`)
+  probes `GET /v1/models` with a 2 s timeout every 30 s; the route only reads its cache, so a hanging model
+  endpoint cannot slow it. `GET /health?strict=1` answers `503` when `status` is not `ok`.
 
 ## [0.1.0] - 2026-11-04
 

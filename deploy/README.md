@@ -39,8 +39,11 @@ write `<agents-dir>/<name>.json`.
 ## Verify
 
 ```bash
-curl -s http://127.0.0.1:8378/health
-# {"ok": true, "service": "echo-adk-api", "profile": "ECHO_ADK", "version": "0.1.0", "agents": 2, "bots": 0, "runs_active": 0}
+curl -s http://127.0.0.1:8378/health | python3 -m json.tool
+# {"ok": true, "service": "echo-adk-api", "profile": "ECHO_ADK", ..., "status": "ok",
+#  "lanes": [{"name": "default", "endpoint": "...", "model": "...", "reachable": true, "model_present": true, ...}]}
+# "status": "degraded" means the default model lane is down or does not serve its tag: runs would fail.
+curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:8378/health?strict=1'   # 200 healthy, 503 degraded
 curl -s -X POST http://127.0.0.1:8378/runs -H 'Content-Type: application/json' \
   -d '{"agent":"forge-steward","prompt":"How is node forge?"}'
 # {"run_id": "<32 hex>", "status": "queued"}

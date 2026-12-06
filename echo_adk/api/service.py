@@ -20,9 +20,10 @@ from .. import PROFILE, SERVICE_NAME, __version__
 from ..agents import load_agents_dir
 from ..bots.manager import BotError, BotManager
 from ..core.broker import Broker, GateBroker
+from ..core.lanes import Lane, LaneMonitor
 from ..core.ledger import Ledger, MemoryStore
 from ..core.log import get_logger
-from ..core.models import Model, ProviderUnavailable, build_model
+from ..core.models import Model, ProviderUnavailable, build_model, parse_models_config
 from ..core.policy import CapabilityRegistry
 from ..core.runner import STATUS_DONE, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING, Runner
 from ..core.types import (
@@ -92,6 +93,7 @@ class AdkService:
         daily_cap_usd: Optional[float] = None,
         start_scheduler: bool = True,
         scheduler_tick_s: float = 2.0,
+        lanes: Optional[LaneMonitor] = None,
     ) -> None:
         self.agents_dir = Path(agents_dir)
         self.state_dir = Path(state_dir)
@@ -100,6 +102,11 @@ class AdkService:
         self.ledger = Ledger(self.state_dir)
         self.memory = MemoryStore(self.state_dir)
         self.registry = registry or self._default_registry()
+        if lanes is None and model_factory is None:
+            # The stock model path: watch the endpoint the qwen-local lane will actually call.
+            config = parse_models_config(None)
+            lanes = LaneMonitor([Lane("default", config["endpoint"], config["model"])])
+        self.lanes = lanes  # None only when a caller injects its own models and names no lanes
         self.model_factory = model_factory or (lambda model_id: build_model(model_id))
         self._broker = broker
         self.daily_cap_usd = _daily_cap() if daily_cap_usd is None else float(daily_cap_usd)
@@ -112,6 +119,8 @@ class AdkService:
         self.last_recovery: dict[str, Any] = self.recover()
         if start_scheduler:
             self.bots.start()
+            if self.lanes is not None:
+                self.lanes.start()
         log.info("service_ready", agents=len(self.agents), state_dir=str(self.state_dir), daily_cap_usd=self.daily_cap_usd)
 
     def _default_registry(self) -> CapabilityRegistry:
@@ -130,6 +139,8 @@ class AdkService:
 
     def close(self) -> None:
         self.bots.stop()
+        if self.lanes is not None:
+            self.lanes.stop()
         for event in list(self._stops.values()):
             event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
@@ -294,7 +305,13 @@ class AdkService:
 
     # ------------------------------------------------------------------ health / agents
     def health(self) -> dict[str, Any]:
-        return {
+        """Identity, counts, and whether the model lanes answer.
+
+        ``ok`` says the contract service itself is answering. ``status`` is the truth about its
+        dependencies: ``ok`` when the default model lane is reachable and serves its model tag,
+        ``degraded`` otherwise (a run on that lane would fail ``unavailable``). Lane results come
+        from the monitor's cache: this method never opens a connection."""
+        body: dict[str, Any] = {
             "ok": True,
             "service": SERVICE_NAME,
             "profile": PROFILE,
@@ -303,6 +320,13 @@ class AdkService:
             "bots": len(self.store.list_bots()),
             "runs_active": self.store.count_runs(statuses=(STATUS_QUEUED, STATUS_RUNNING)),
         }
+        if self.lanes is None:
+            body.update({"status": "ok", "lanes_monitored": False, "lanes": []})
+        else:
+            body.update({"lanes_monitored": True, **self.lanes.snapshot()})
+        recovery = self.last_recovery
+        body["recovery"] = {"at": recovery["at"], **{k: len(v) for k, v in recovery.items() if isinstance(v, list)}}
+        return body
 
     def list_agents(self) -> dict[str, Any]:
         return {"agents": [self.agents[name].to_dict() for name in sorted(self.agents)]}

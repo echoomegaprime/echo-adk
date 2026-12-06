@@ -93,3 +93,18 @@ it does, treat them as service-side extensions, not as contract v2.
   `last_error` describing the interruption; it is not moved to `error`, so no resume is needed after a restart.
   The sender gets a `system` message with the reason.
 
+### Health (`GET /health`)
+
+- The seven frozen fields are unchanged and the plain route still answers `200` with `ok:true` whenever the
+  service is up (`ok` is about the contract service itself).
+- New fields: `status:"ok"|"degraded"`, `lanes_monitored:bool`,
+  `lanes:[{name, role:"default"|"fallback", endpoint, model, reachable:bool|null, model_present:bool|null, ok, checked_at, latency_ms, error}]`
+  and `recovery:{at, runs_requeued, runs_completed, runs_interrupted, bots_reset, groups_resumed}` (counts from the
+  last start).
+- `status` is `ok` only when the **default** model lane is reachable and lists its configured model tag;
+  otherwise `degraded` (a run on that lane would end `unavailable`). `reachable:null` means "not probed yet".
+- Lane fields come from a background probe (`GET <endpoint>/v1/models`, 2 s timeout, every 30 s). The route
+  never opens a connection itself.
+- `GET /health?strict=1` returns the same body with `503` when `status` is not `ok`, for monitors that want
+  an HTTP signal. Contract consumers keep using the plain route.
+

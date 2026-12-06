@@ -155,7 +155,10 @@ class Handler(BaseHTTPRequestHandler):
         body: Any,
     ) -> tuple[int, Any]:
         if name == "health":
-            return 200, service.health()
+            body = service.health()
+            # /health stays 200 for contract consumers; a monitor that wants an HTTP signal asks ?strict=1
+            strict = (self._one(query, "strict") or "").lower() in ("1", "true", "yes")
+            return (503 if strict and body.get("status") != "ok" else 200), body
         if name == "agents":
             return 200, service.list_agents()
         if name == "agent":

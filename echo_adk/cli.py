@@ -12,6 +12,7 @@ from typing import Any, Optional
 from . import __version__
 from .agents import load_agent, load_agents_dir
 from .core.broker import GateBroker
+from .core.lanes import Lane, LaneMonitor
 from .core.ledger import Ledger
 from .core.log import configure, get_logger
 from .core.models import ProviderUnavailable, build_model, parse_models_config
@@ -109,12 +110,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
         return 2
     config = _models_config(args)
+    lanes = LaneMonitor([Lane("default", config["endpoint"], config["model"])])
     service = AdkService(
         args.agents_dir,
         args.state_dir,
         registry=_registry(args),
         model_factory=lambda model_id: build_model(model_id, config),
         workers=args.workers,
+        lanes=lanes,
     )
     serve(service, args.host, args.port)
     return 0

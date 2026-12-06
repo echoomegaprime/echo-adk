@@ -55,3 +55,16 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
 - **echoBots divergence from Grok Bots (coordinator, 2026-11-04):** nothing shared between bots (lease, memory,
   shell, browser, credentials); `DELETE` leaves nothing behind (tested); per-bot `daily_cost_cap_usd <= 5` refuses a
   turn with `budget_exceeded`; service-wide `ECHO_ADK_DAILY_CAP_USD` default 200; single-run ceiling 5 USD.
+
+## Decisions taken on `agent/adk-perfection-20261205` (owner order 2026-12-05)
+
+- **Fallback lanes and R2 (needs the Commander's recorded confirmation).** The owner's order asked for a
+  fallback-lane list for the local model. R2 forbids *silent* fallback and retrying on another provider, so the
+  list is built to stay inside it: empty by default; loopback, credential-free lanes only; a fallback is selected
+  once before a run starts and only on a failed health probe of the default lane; the selection is recorded in
+  every model envelope (`data.lane`) and logged (`lane_fallback_used`); a call that fails mid-run still ends the
+  run `unavailable`. `SECURITY.md` R2 states this. CONTRIBUTING rule 3 asks for a Commander decision when R1-R5
+  are touched: this entry records the builder's reading of the order, not that decision.
+- **Default model lane.** `http://127.0.0.1:11434` with tag `huihui_ai/Qwen3.8-abliterated:27b` (was
+  `http://127.0.0.1:11441` / `qwen`, where nothing listened on 2026-12-05 per the audit).
+

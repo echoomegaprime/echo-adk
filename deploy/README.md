@@ -2,7 +2,8 @@
 
 `echo-adk-api` is a loopback-only service (`127.0.0.1:8378`) consumed by Echo Prime on the same host. It
 needs: Python >= 3.10 (FORGE has 3.12.3), the Echo SDK gate on `127.0.0.1:8000`, and a loopback
-OpenAI-compatible model endpoint (FORGE Qwen on `127.0.0.1:11441`) for the `qwen-local` lane.
+OpenAI-compatible model endpoint for the `qwen-local` lane (the fleet's Ollama on `127.0.0.1:11434`, model tag
+`huihui_ai/Qwen3.8-abliterated:27b`; both set in the unit).
 
 ## Install
 
@@ -58,7 +59,10 @@ ss -tlnp 'sport = :8378'                                               # 127.0.0
 |---|---|
 | Restart after a code pull | `sudo systemctl restart echo-adk-api` |
 | Extend the capability registry | drop `capabilities.json` (`{"capabilities":[...]}` or `{"caps":[<echo.caps.detail payloads>]}`) into `/var/lib/echo/echo-adk/` or set `ECHO_ADK_CAPS_FILE`, then restart |
-| Change the model endpoint / name | `ECHO_ADK_MODEL_ENDPOINT` (loopback only) / `ECHO_ADK_MODEL_NAME` in the unit or env file |
+| Change the model endpoint / tag | `ECHO_ADK_MODEL_ENDPOINT` (loopback only) / `ECHO_ADK_MODEL_NAME` in the unit; a value in `/etc/echo/echo-adk.env` wins over the unit, so check that file for the same names (names only, never print it) |
+| Check the model lanes without starting anything | `python3 -m echo_adk.cli lanes` with the service's `ECHO_ADK_MODEL_*` variables: prints each lane, exit 0 only when the default lane answers and serves its tag |
+| Add a stand-in lane | `ECHO_ADK_MODEL_FALLBACKS='[{"endpoint":"http://127.0.0.1:<port>","model":"<tag>"}]'` in the unit; used only while the default lane's probe fails, and recorded on every model step |
+| Refuse to start on a dead lane | `--strict-lanes` on `serve` or `ECHO_ADK_LANES_STRICT=1` (exit 2 listing what is unreachable or missing). Off by default so a reboot does not crash-loop the service while Ollama is still loading |
 | Raise/lower the service daily cap | `ECHO_ADK_DAILY_CAP_USD` (default 200) in `/etc/echo/echo-adk.env` |
 | Ledger / proofs / memory | `/var/lib/echo/echo-adk/{ledger,proofs,memory}/`, SQLite `echo-adk.sqlite3` (WAL) |
 | Rollback | `git -C /home/forge/echo-adk checkout <previous sha> && sudo systemctl restart echo-adk-api`; state is forward-compatible within 0.x |

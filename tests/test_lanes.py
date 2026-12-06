@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import threading
 import time
@@ -10,10 +11,22 @@ import pytest
 
 from echo_adk.api.server import BackgroundServer
 from echo_adk.api.service import AdkService
-from echo_adk.core.lanes import Lane, LaneMonitor, LaneStatus, probe_lane, tag_present
+from echo_adk.cli import main
+from echo_adk.core.lanes import (
+    Lane,
+    LaneMonitor,
+    LaneStatus,
+    LanesUnhealthy,
+    check_lanes,
+    lanes_from_config,
+    monitor_from_config,
+    probe_lane,
+    tag_present,
+)
+from echo_adk.core.models import LoopbackModel, build_model, parse_models_config
 from echo_adk.core.types import ValidationError
 from tests.conftest import http, wait_for
-from tests.fakes import FakeBroker, FakeHttpServer, ScriptedModel, final_action
+from tests.fakes import FakeBroker, FakeHttpServer, ScriptedModel, final_action, openai_responder
 
 TAG = "huihui_ai/Qwen3.8-abliterated:27b"
 
@@ -180,3 +193,176 @@ def test_status_problem_lines():
     lane = Lane("default", "http://127.0.0.1:11434", TAG)
     assert LaneStatus(lane, True, True).problem() is None
     assert "unreachable (refused)" in LaneStatus(lane, False, False, error="refused").problem()
+
+
+# ----------------------------------------------------------------------------- configuration (one place) and start-up check
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for name in ("ECHO_ADK_MODEL_ENDPOINT", "ECHO_ADK_MODEL_NAME", "ECHO_ADK_MODEL_FALLBACKS", "ECHO_ADK_LANES_STRICT"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_defaults_are_the_fleet_ollama_and_its_installed_tag(clean_env):
+    config = parse_models_config(None)
+    assert config["endpoint"] == "http://127.0.0.1:11434" and config["model"] == TAG
+    assert config["fallbacks"] == [] and config["strict"] is False
+    lanes = lanes_from_config(config)
+    assert [(lane.name, lane.role) for lane in lanes] == [("default", "default")]
+    assert isinstance(build_model("qwen-local"), LoopbackModel) and build_model("qwen-local").model == TAG
+
+
+def test_environment_and_explicit_config_name_default_and_fallback_lanes(clean_env):
+    clean_env.setenv("ECHO_ADK_MODEL_ENDPOINT", "http://127.0.0.1:11500/")
+    clean_env.setenv("ECHO_ADK_MODEL_NAME", "qwen3:9b")
+    clean_env.setenv("ECHO_ADK_MODEL_FALLBACKS", json.dumps([{"endpoint": "http://localhost:11434", "model": TAG}]))
+    clean_env.setenv("ECHO_ADK_LANES_STRICT", "1")
+    config = parse_models_config(None)
+    assert config["endpoint"] == "http://127.0.0.1:11500" and config["model"] == "qwen3:9b" and config["strict"] is True
+    assert config["fallbacks"] == [{"endpoint": "http://localhost:11434", "model": TAG}]
+    assert [(lane.name, lane.role, lane.model) for lane in lanes_from_config(config)] == [
+        ("default", "default", "qwen3:9b"),
+        ("fallback-1", "fallback", TAG),
+    ]
+    explicit = parse_models_config({"endpoint": "http://127.0.0.1:11434", "fallbacks": [], "strict": False})
+    assert explicit["endpoint"] == "http://127.0.0.1:11434" and explicit["fallbacks"] == [] and explicit["strict"] is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        '{"endpoint": "http://127.0.0.1:1", "model": "m"}',
+        '[{"endpoint": "http://10.1.2.3:11434", "model": "m"}]',
+        '[{"endpoint": "http://127.0.0.1:11434"}]',
+        '[{"endpoint": "http://127.0.0.1:11434", "model": "m", "api_key": "x"}]',
+        '[{"endpoint": "http://127.0.0.1:11434", "model": "bad model name"}]',
+        json.dumps([{"endpoint": "http://127.0.0.1:11434", "model": "m"}] * 5),
+    ],
+)
+def test_bad_fallback_configuration_is_refused_with_a_clear_error(clean_env, raw):
+    clean_env.setenv("ECHO_ADK_MODEL_FALLBACKS", raw)
+    with pytest.raises(ValidationError, match="Invalid models configuration"):
+        parse_models_config(None)
+
+
+def test_bad_default_lane_configuration_is_refused(clean_env):
+    clean_env.setenv("ECHO_ADK_MODEL_NAME", "two words")
+    with pytest.raises(ValidationError, match="ECHO_ADK_MODEL_NAME"):
+        parse_models_config(None)
+    clean_env.delenv("ECHO_ADK_MODEL_NAME")
+    clean_env.setenv("ECHO_ADK_MODEL_ENDPOINT", "http://forge-2:11434")
+    with pytest.raises(ValidationError, match="loopback"):
+        parse_models_config(None)
+    with pytest.raises(ValidationError):
+        parse_models_config({"strict": "yes"})
+
+
+def test_start_up_check_lists_everything_that_is_unreachable_or_missing():
+    with FakeHttpServer() as model:
+        model.state["model_id"] = "other:tag"
+        dead = dead_endpoint()
+        monitor = LaneMonitor([Lane("default", dead, TAG), Lane("fallback-1", model.url, TAG, "fallback")], timeout_s=0.5)
+        problems = check_lanes(monitor, strict=False)
+        assert len(problems) == 2
+        assert problems[0].startswith(f"default lane {dead}: unreachable")
+        assert problems[1] == f"fallback-1 lane {model.url}: model tag {TAG!r} is not served there"
+        with pytest.raises(LanesUnhealthy) as caught:
+            check_lanes(monitor, strict=True)
+        assert all(problem in str(caught.value) for problem in problems)
+
+        model.state["model_id"] = TAG
+        healthy_default = LaneMonitor([Lane("default", model.url, TAG), Lane("fallback-1", dead, TAG, "fallback")], timeout_s=0.5)
+        assert len(check_lanes(healthy_default, strict=True)) == 1  # a dead fallback is reported, never fatal
+
+
+def test_select_prefers_default_and_only_uses_a_fallback_known_to_be_healthy():
+    default = Lane("default", "http://127.0.0.1:11434", TAG)
+    spare = Lane("fallback-1", "http://127.0.0.1:11500", "qwen3:9b", "fallback")
+    monitor = LaneMonitor([default, spare])
+    assert monitor.select() == (default, None)  # nothing probed yet: the default is trusted
+    monitor._status = {"default": LaneStatus(default, False, False, error="refused"), "fallback-1": LaneStatus(spare, True, True)}
+    lane, reason = monitor.select()
+    assert lane == spare and "unreachable (refused)" in reason
+    monitor._status["fallback-1"] = LaneStatus(spare, True, False)
+    assert monitor.select() == (default, None)  # no healthy stand-in: the run fails on the default, honestly
+    monitor._status["default"] = LaneStatus(default, True, True)
+    assert monitor.select() == (default, None)
+
+
+def run_once(service: AdkService) -> dict:
+    run_id = service.create_run({"agent": "forge-steward", "prompt": "how is forge?"})["run_id"]
+    return wait_for(lambda: (lambda r: r if r["status"] in ("done", "failed", "gated") else None)(service.get_run(run_id)))
+
+
+def stock_service(config, monitor, agents_copy, tmp_path) -> AdkService:
+    return AdkService(agents_copy, tmp_path / "state", broker=FakeBroker(), start_scheduler=False, lanes=monitor, models_config=config)
+
+
+def test_configured_fallback_lane_is_used_and_recorded_when_the_default_is_down(clean_env, agents_copy, tmp_path):
+    with FakeHttpServer() as spare:
+        spare.state.update({"model_id": "qwen3:9b", "responder": openai_responder([final_action("forge is healthy")])})
+        config = parse_models_config(
+            {"endpoint": dead_endpoint(), "model": TAG, "fallbacks": [{"endpoint": spare.url, "model": "qwen3:9b"}]}
+        )
+        monitor = monitor_from_config(config, timeout_s=0.5)
+        check_lanes(monitor, strict=False)
+        service = stock_service(config, monitor, agents_copy, tmp_path)
+        try:
+            health = service.health()
+            assert health["status"] == "degraded"  # the default lane is down, and health says so even though runs work
+            assert [lane["ok"] for lane in health["lanes"]] == [False, True]
+            run = run_once(service)
+            assert run["status"] == "done" and run["proof"]["verdict"] == "PASS"
+            step = next(s for s in run["steps"] if s["kind"] == "model")
+            assert step["data"]["answered"]["requested"] == "qwen3:9b"
+            lane = step["data"]["lane"]
+            assert lane["name"] == "fallback-1" and lane["instead_of"] == "default" and "unreachable" in lane["reason"]
+        finally:
+            service.close()
+
+
+def test_without_a_fallback_list_a_dead_default_lane_fails_the_run_and_names_the_provider(clean_env, agents_copy, tmp_path):
+    config = parse_models_config({"endpoint": dead_endpoint(), "model": TAG})
+    monitor = monitor_from_config(config, timeout_s=0.5)
+    check_lanes(monitor, strict=False)
+    service = stock_service(config, monitor, agents_copy, tmp_path)
+    try:
+        run = run_once(service)
+        assert run["status"] == "failed" and run["error"]["code"] == "unavailable" and run["error"]["provider"] == "qwen-local"
+        assert "no fallback was used" in run["error"]["message"]
+    finally:
+        service.close()
+
+
+def test_a_call_that_fails_mid_run_is_never_retried_on_another_lane(clean_env, agents_copy, tmp_path):
+    with FakeHttpServer() as primary, FakeHttpServer() as spare:
+        primary.state.update({"model_id": TAG, "status": 500, "payload": {"error": "boom"}})  # lists the tag, then fails the call
+        spare.state.update({"model_id": "qwen3:9b", "responder": openai_responder([final_action("should never be asked")])})
+        config = parse_models_config({"endpoint": primary.url, "model": TAG, "fallbacks": [{"endpoint": spare.url, "model": "qwen3:9b"}]})
+        monitor = monitor_from_config(config, timeout_s=1.0)
+        assert check_lanes(monitor, strict=True) == []
+        service = stock_service(config, monitor, agents_copy, tmp_path)
+        try:
+            run = run_once(service)
+            assert run["status"] == "failed" and run["error"]["code"] == "unavailable"
+            assert [r["path"] for r in spare.requests] == ["/v1/models"]  # probed, never asked to complete
+        finally:
+            service.close()
+
+
+def test_cli_lanes_and_strict_serve_report_what_is_wrong(clean_env, tmp_path, capsys):
+    config = json.dumps({"endpoint": dead_endpoint(), "model": TAG})
+    assert main(["--models-config", config, "lanes"]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["status"] == "degraded" and "unreachable" in printed["problems"][0]
+
+    code = main(["--state-dir", str(tmp_path / "s"), "--models-config", config, "serve", "--port", "0", "--strict-lanes"])
+    err = capsys.readouterr().err
+    assert code == 2 and "model lanes are not usable" in err and "default lane" in err
+
+    with FakeHttpServer() as model:
+        model.state["model_id"] = TAG
+        assert main(["--models-config", json.dumps({"endpoint": model.url, "model": TAG}), "lanes"]) == 0

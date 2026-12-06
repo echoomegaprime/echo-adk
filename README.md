@@ -36,7 +36,8 @@ echo-adk validate agents/                      # exit 0, {"ok": true, ...}
 
 # 3. run it once; the gate key is read from ECHO_ADK_GATE_KEY, the model is FORGE Qwen on loopback
 export ECHO_GATE_URL=http://127.0.0.1:8000           # the Echo SDK gate (loopback)
-export ECHO_ADK_MODEL_ENDPOINT=http://127.0.0.1:11441 # OpenAI-compatible loopback endpoint (qwen-local lane)
+export ECHO_ADK_MODEL_ENDPOINT=http://127.0.0.1:11434 # OpenAI-compatible loopback endpoint (qwen-local lane; this is the default)
+echo-adk lanes                                        # probes the lane: reachable? model tag served? exit 0 only when healthy
 export ECHO_ADK_GATE_KEY=...                          # the ONLY place a credential ever appears; never logged
 echo-adk run agents/knowledge-scout.json "what does the Forge hold on ESH grants?"
 # -> prints the Proof {run_id, lease_id, events_sha256, actions[], verdict}; exit 0 PASS / 1 FAIL / 2 UNKNOWN
@@ -105,12 +106,27 @@ lease check -> [ model step -> one JSON Action -> policy -> broker -> Envelope -
 
 | Lane model id | Path | Credentials |
 |---|---|---|
-| `qwen-local` | `LoopbackModel`: OpenAI-compatible `/v1/chat/completions` on a **loopback origin only** (`http://127.0.0.1:11441` by default), 1 MiB response cap | none, by construction |
+| `qwen-local` | `LoopbackModel`: OpenAI-compatible `/v1/chat/completions` on a **loopback origin only** (`http://127.0.0.1:11434`, model tag `huihui_ai/Qwen3.8-abliterated:27b` by default), 1 MiB response cap | none, by construction |
 | `claude`, `codex` (`gpt`), `grok`, `argon` (`agy`) | `CliModel`: the vendor CLI as a headless subprocess (ported from Prime `providers.ts`); child env allowlisted, drops `KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL` | the CLI finds its own login; the agent never sees it |
 
 A provider that is missing, signed out, timed out or unreadable raises `ProviderUnavailable(provider)` with the
 message "...; no fallback was used". Nothing is retried on another provider. Models config refuses any
 `api_key`-shaped field and any non-loopback endpoint.
+
+### Model lanes
+
+The `qwen-local` lane is configured in one place, `parse_models_config` (environment or `--models-config`):
+a default lane (`endpoint` + `model` tag) and an optional ordered list of fallback lanes, each a loopback
+endpoint and a tag. `echo-adk serve` probes every lane at start and logs exactly what is unreachable or which
+tag is missing; `--strict-lanes` (or `ECHO_ADK_LANES_STRICT=1`) makes that an exit with code 2 instead of a
+degraded start. `GET /health` reports every lane (see `docs/CONTRACT.md`).
+
+A fallback lane is used only when all of these hold: the list is configured (it is empty by default), the
+default lane's last probe failed, and that fallback's last probe succeeded. The choice is made once, before a
+run's first model call, and every model step of that run records it in `data.lane`
+(`{name, role, endpoint, model, instead_of, reason}`). A call that fails during a run still ends the run
+`unavailable`; it is never retried on another lane. CLI lanes (`claude`, `codex`, `grok`, `argon`) have no
+fallback.
 
 ## The contract (`docs/CONTRACT.md`)
 
@@ -154,7 +170,9 @@ docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 
 | `ECHO_GATE_URL` | Echo SDK gate origin (loopback unless `ECHO_ADK_GATE_ALLOW_REMOTE=1`) | `http://127.0.0.1:8000` |
 | `ECHO_ADK_GATE_KEY` | the gate API key; read at call time, never stored or logged | unset -> capability calls are `unavailable` |
 | `ECHO_ADK_GATE_KEY_ENV` | name of the variable that holds the key | `ECHO_ADK_GATE_KEY` |
-| `ECHO_ADK_MODEL_ENDPOINT` / `ECHO_ADK_MODEL_NAME` | loopback OpenAI-compatible endpoint and model name for `qwen-local` | `http://127.0.0.1:11441` / `qwen` |
+| `ECHO_ADK_MODEL_ENDPOINT` / `ECHO_ADK_MODEL_NAME` | loopback OpenAI-compatible endpoint and model tag for `qwen-local` (the default lane) | `http://127.0.0.1:11434` / `huihui_ai/Qwen3.8-abliterated:27b` |
+| `ECHO_ADK_MODEL_FALLBACKS` | JSON list of stand-in lanes, `[{"endpoint":"http://127.0.0.1:<port>","model":"<tag>"}]`, at most 4, loopback only | unset -> no fallback |
+| `ECHO_ADK_LANES_STRICT` | `1` = refuse to start while the default lane is unreachable or lacks its tag | off -> start `degraded` |
 | `ECHO_ADK_STATE_DIR` | ledger, proofs, memory, SQLite | `~/.echo/echo-adk` |
 | `ECHO_ADK_CAPS_FILE` | extra `Capability` records (or `echo.caps.detail` payloads) to extend the default-deny registry | unset |
 | `ECHO_ADK_DAILY_CAP_USD` | service-wide daily spend cap across all runs and bots | `200` |

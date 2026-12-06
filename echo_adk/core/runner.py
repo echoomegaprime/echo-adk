@@ -226,6 +226,8 @@ class Runner:
         calls = 0
         cost = 0.0
         messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
+        # Present only when the model stands in for the default lane (a configured fallback lane).
+        lane_info = getattr(self.model, "lane_info", None)
 
         def elapsed() -> float:
             return self._clock() - t0
@@ -333,7 +335,12 @@ class Runner:
                     ok=True,
                     redacted=model_redacted,
                     duration_ms=int((self._clock() - m0) * 1000),
-                    data={"answered": reply.answered.to_dict(), "chars": len(text), "cost_usd": round(float(step_cost), 4)},
+                    data={
+                        "answered": reply.answered.to_dict(),
+                        "chars": len(text),
+                        "cost_usd": round(float(step_cost), 4),
+                        **({"lane": dict(lane_info)} if isinstance(lane_info, dict) else {}),
+                    },
                 )
             )
             if cost > effective.max_cost_usd + 1e-9:

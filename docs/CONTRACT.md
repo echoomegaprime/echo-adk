@@ -108,3 +108,11 @@ it does, treat them as service-side extensions, not as contract v2.
 - `GET /health?strict=1` returns the same body with `503` when `status` is not `ok`, for monitors that want
   an HTTP signal. Contract consumers keep using the plain route.
 
+### Model lanes
+
+- Default lane of `qwen-local`: `http://127.0.0.1:11434`, model tag `huihui_ai/Qwen3.8-abliterated:27b`
+  (configurable; see README "Model lanes"). `lanes[0]` in `/health` is always the default lane.
+- When a configured fallback lane stands in for the default lane, every `kind:"model"` envelope of that run
+  carries `data.lane:{name, role:"fallback", endpoint, model, instead_of:"default", reason}` next to
+  `data.answered`. Absent on the default lane, so envelopes of ordinary runs are unchanged.
+

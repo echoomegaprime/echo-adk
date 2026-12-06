@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from .log import get_logger
-from .models import LoopbackModel, ProviderUnavailable
+from .models import PROVIDER_ALIASES, LoopbackModel, ProviderUnavailable, build_model
 from .types import ValidationError, now_iso
 
 log = get_logger("lanes")
@@ -27,6 +27,11 @@ DEFAULT_PROBE_INTERVAL_S = 30.0
 DEFAULT_PROBE_TIMEOUT_S = 2.0
 ROLE_DEFAULT = "default"
 ROLE_FALLBACK = "fallback"
+LOOPBACK_MODEL_IDS = ("qwen-local", "qwen", "loopback")
+
+
+class LanesUnhealthy(ValidationError):
+    """Strict start-up check failed. The message lists every lane that is unreachable or lacks its tag."""
 
 
 @dataclass(frozen=True)
@@ -189,6 +194,22 @@ class LaneMonitor:
     def problems(self) -> list[str]:
         return [problem for status in self.statuses() if (problem := status.problem())]
 
+    def select(self) -> tuple[Lane, Optional[str]]:
+        """The lane a new run should use, decided once before the run's first model call.
+
+        The default lane, unless its last probe failed **and** a configured fallback lane's last probe
+        succeeded; then the first such fallback, with the reason. A default lane that has not been
+        probed yet is trusted. With no healthy fallback the default is returned and the run fails
+        ``unavailable`` on its own evidence. Nothing here retries a failed call (R2)."""
+        statuses = self.statuses()
+        default = statuses[0]
+        if default.ok or default.reachable is None:
+            return default.lane, None
+        for status in statuses[1:]:
+            if status.ok:
+                return status.lane, default.problem()
+        return default.lane, None
+
     def snapshot(self) -> dict[str, Any]:
         """What ``GET /health`` reports: ``status`` is ``ok`` only when the default lane is healthy."""
         statuses = self.statuses()
@@ -196,3 +217,53 @@ class LaneMonitor:
             "status": "ok" if statuses[0].ok else "degraded",
             "lanes": [status.to_dict() for status in statuses],
         }
+
+
+def lanes_from_config(config: dict[str, Any]) -> list[Lane]:
+    """The lanes named by a parsed models config (:func:`echo_adk.core.models.parse_models_config`)."""
+    lanes = [Lane("default", config["endpoint"], config["model"])]
+    for index, entry in enumerate(config.get("fallbacks") or [], start=1):
+        lanes.append(Lane(f"fallback-{index}", entry["endpoint"], entry["model"], ROLE_FALLBACK))
+    return lanes
+
+
+def monitor_from_config(config: dict[str, Any], **kwargs: Any) -> LaneMonitor:
+    return LaneMonitor(lanes_from_config(config), **kwargs)
+
+
+def check_lanes(monitor: LaneMonitor, *, strict: bool) -> list[str]:
+    """The start-up check: probe every lane once and say plainly what is wrong.
+
+    Returns the list of problems (empty when every lane is healthy) after logging each one. With
+    ``strict`` an unhealthy **default** lane raises :class:`LanesUnhealthy` instead, so the service
+    does not come up looking fine while every run would fail. An unhealthy fallback lane is reported
+    but never fatal."""
+    statuses = monitor.probe_now()
+    problems = [problem for status in statuses if (problem := status.problem())]
+    if problems:
+        log.error("model_lanes_unhealthy", problems=problems, default_ok=statuses[0].ok, strict=strict)
+    else:
+        log.info("model_lanes_ok", lanes=[status.lane.name for status in statuses])
+    if strict and not statuses[0].ok:
+        raise LanesUnhealthy("model lanes are not usable: " + "; ".join(problems))
+    return problems
+
+
+def build_lane_model(model_id: str, config: dict[str, Any], monitor: LaneMonitor) -> Any:
+    """Build the model for one run. ``qwen-local`` goes to the lane :meth:`LaneMonitor.select` names;
+    every other model id is built exactly as :func:`build_model` builds it (CLI lanes have no fallback)."""
+    if PROVIDER_ALIASES.get(model_id, model_id) not in LOOPBACK_MODEL_IDS:
+        return build_model(model_id, config)
+    lane, reason = monitor.select()
+    model = LoopbackModel(lane.endpoint, lane.model, timeout_s=config.get("timeout_s", 120.0))
+    if lane.role == ROLE_FALLBACK:
+        model.lane_info = {
+            "name": lane.name,
+            "role": lane.role,
+            "endpoint": lane.endpoint,
+            "model": lane.model,
+            "instead_of": monitor.default.name,
+            "reason": reason,
+        }
+        log.warning("lane_fallback_used", lane=lane.name, endpoint=lane.endpoint, model=lane.model, reason=reason)
+    return model

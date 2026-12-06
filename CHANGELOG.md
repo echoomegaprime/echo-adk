@@ -25,6 +25,22 @@ status code that the frozen contract already defines; additions are listed in `d
   probes `GET /v1/models` with a 2 s timeout every 30 s; the route only reads its cache, so a hanging model
   endpoint cannot slow it. `GET /health?strict=1` answers `503` when `status` is not `ok`.
 
+### Changed
+- **Model lane configuration in one place** (`parse_models_config`, used by `serve`, `run` and the new
+  `echo-adk lanes`). The default lane is now the fleet's Ollama, `http://127.0.0.1:11434` with tag
+  `huihui_ai/Qwen3.8-abliterated:27b` (was `:11441` / `qwen`); `deploy/echo-adk-api.service` sets both and puts
+  `--state-dir` before the subcommand, as the installed drop-in already does. `serve` probes every lane at
+  start and logs what is unreachable or which tag is missing; `--strict-lanes` / `ECHO_ADK_LANES_STRICT=1`
+  refuses to start instead (exit 2, problems listed).
+
+### Added
+- **Fallback-lane list** (`fallbacks` in the models config, or `ECHO_ADK_MODEL_FALLBACKS`): ordered loopback
+  lanes that stand in for the default lane while its health probe fails. Empty by default; chosen once before a
+  run starts; recorded in every model envelope as `data.lane`; never a retry of a failed call (R2, see
+  `SECURITY.md` and the decision note in `docs/SLICES.md`).
+- `echo-adk lanes`: probe the configured lanes once and print the result (exit 0 only when the default lane is
+  healthy).
+
 ## [0.1.0] - 2026-11-04
 
 First bootstrap of the Echo Agent Development Kit (Commander order 2026-11-04).

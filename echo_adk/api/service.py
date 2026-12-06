@@ -20,10 +20,10 @@ from .. import PROFILE, SERVICE_NAME, __version__
 from ..agents import load_agents_dir
 from ..bots.manager import BotError, BotManager
 from ..core.broker import Broker, GateBroker
-from ..core.lanes import Lane, LaneMonitor
+from ..core.lanes import LaneMonitor, build_lane_model, monitor_from_config
 from ..core.ledger import Ledger, MemoryStore
 from ..core.log import get_logger
-from ..core.models import Model, ProviderUnavailable, build_model, parse_models_config
+from ..core.models import Model, ProviderUnavailable, parse_models_config
 from ..core.policy import CapabilityRegistry
 from ..core.runner import STATUS_DONE, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING, Runner
 from ..core.types import (
@@ -94,6 +94,7 @@ class AdkService:
         start_scheduler: bool = True,
         scheduler_tick_s: float = 2.0,
         lanes: Optional[LaneMonitor] = None,
+        models_config: Optional[Mapping[str, Any]] = None,
     ) -> None:
         self.agents_dir = Path(agents_dir)
         self.state_dir = Path(state_dir)
@@ -102,12 +103,18 @@ class AdkService:
         self.ledger = Ledger(self.state_dir)
         self.memory = MemoryStore(self.state_dir)
         self.registry = registry or self._default_registry()
-        if lanes is None and model_factory is None:
-            # The stock model path: watch the endpoint the qwen-local lane will actually call.
-            config = parse_models_config(None)
-            lanes = LaneMonitor([Lane("default", config["endpoint"], config["model"])])
+        if model_factory is None:
+            # The stock model path: one parsed config names the lanes, the monitor watches exactly the
+            # endpoints a run will call, and each run's model is built for the lane the monitor selects.
+            config = dict(models_config) if models_config is not None else parse_models_config(None)
+            monitor = lanes if lanes is not None else monitor_from_config(config)
+            lanes = monitor
+
+            def model_factory(model_id: str) -> Model:
+                return build_lane_model(model_id, config, monitor)
+
         self.lanes = lanes  # None only when a caller injects its own models and names no lanes
-        self.model_factory = model_factory or (lambda model_id: build_model(model_id))
+        self.model_factory = model_factory
         self._broker = broker
         self.daily_cap_usd = _daily_cap() if daily_cap_usd is None else float(daily_cap_usd)
         self._executor = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="echo-adk-run")

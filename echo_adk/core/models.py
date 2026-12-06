@@ -3,7 +3,7 @@
 Two kinds of model, both credential-free from the agent's point of view:
 
 * :class:`LoopbackModel` - an OpenAI-compatible chat-completions server on a **loopback origin only**
-  (FORGE's Qwen at ``http://127.0.0.1:11441``). No ``api_key`` is ever accepted.
+  (the fleet's Ollama at ``http://127.0.0.1:11434``). No ``api_key`` is ever accepted.
 * :class:`CliModel` - a vendor CLI (``claude``, ``codex``, ``grok``, ``agy``) as a subprocess. The child
   finds its own login in its own store; the child environment is allowlisted and drops anything
   matching ``KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL``.
@@ -35,8 +35,11 @@ from .types import MODEL_ID, ValidationError
 log = get_logger("models")
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
-DEFAULT_LOOPBACK_ENDPOINT = "http://127.0.0.1:11441"
-DEFAULT_LOOPBACK_MODEL = "qwen"
+# The fleet's Ollama (its OpenAI-compatible routes live under /v1) and the model tag installed on it.
+# Both are overridden in one place: parse_models_config (environment or --models-config).
+DEFAULT_LOOPBACK_ENDPOINT = "http://127.0.0.1:11434"
+DEFAULT_LOOPBACK_MODEL = "huihui_ai/Qwen3.8-abliterated:27b"
+MAX_FALLBACK_LANES = 4
 DEFAULT_LOOPBACK_PROVIDER = "qwen-local"
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_CONTEXT_BYTES = 180_000
@@ -129,7 +132,7 @@ def child_env(source: Optional[Mapping[str, str]] = None) -> dict[str, str]:
 
 
 def validate_endpoint(endpoint: Any) -> str:
-    """A model endpoint must be a credential-free loopback origin (``http://127.0.0.1:11441``)."""
+    """A model endpoint must be a credential-free loopback origin (``http://127.0.0.1:11434``)."""
     if not isinstance(endpoint, str) or len(endpoint) > 200:
         raise ValidationError("Model endpoint must be a credential-free loopback origin")
     parts = urllib.parse.urlsplit(endpoint)
@@ -205,6 +208,9 @@ class LoopbackModel:
         self.max_bytes = max_bytes
         self.max_tokens = max_tokens
         self.cost_per_call_usd = 0.0  # local inference: no metered cost
+        # Set by the lane selector when this model stands in for the default lane; the runner copies it
+        # into every model envelope so a fallback is never silent.
+        self.lane_info: Optional[dict[str, Any]] = None
         self._open = opener or urllib.request.urlopen
         self.last: Optional[Answered] = None
 
@@ -573,19 +579,58 @@ class CliModel:
 
 
 MODEL_IDS = ("qwen-local", *CLI_PROVIDERS)
-_CONFIG_KEYS = ("endpoint", "model", "timeout_s", "cli")
+_CONFIG_KEYS = ("endpoint", "model", "timeout_s", "cli", "fallbacks", "strict")
+_TRUE = ("1", "true", "yes", "on")
+
+
+def _fallback_lanes(value: Any, where: str) -> list[dict[str, str]]:
+    """Validate a fallback-lane list: ``[{endpoint, model}]``, loopback only, at most MAX_FALLBACK_LANES."""
+    if not isinstance(value, list) or len(value) > MAX_FALLBACK_LANES:
+        raise ValidationError(f"Invalid models configuration: {where} must be a list of at most {MAX_FALLBACK_LANES} lanes")
+    lanes: list[dict[str, str]] = []
+    for index, entry in enumerate(value):
+        if not isinstance(entry, Mapping) or set(entry) != {"endpoint", "model"}:
+            raise ValidationError(f"Invalid models configuration: {where}[{index}] must be {{endpoint, model}}")
+        model = entry["model"]
+        if not isinstance(model, str) or not MODEL_ID.match(model):
+            raise ValidationError(f"Invalid models configuration: {where}[{index}].model")
+        try:
+            endpoint = validate_endpoint(entry["endpoint"])
+        except ValidationError:
+            raise ValidationError(f"Invalid models configuration: {where}[{index}].endpoint must be a credential-free loopback origin")
+        lanes.append({"endpoint": endpoint, "model": model})
+    return lanes
 
 
 def parse_models_config(value: Any) -> dict[str, Any]:
-    """Strict models config: loopback endpoint, model name, per-CLI model pins. Credential fields refused."""
+    """The one place the model lanes are configured. Strict; credential fields are refused.
+
+    Result: ``{endpoint, model, timeout_s, cli, fallbacks, strict}``. ``endpoint``/``model`` are the
+    default lane of ``qwen-local``; ``fallbacks`` is an ordered list of ``{endpoint, model}`` lanes that
+    may stand in for it (empty unless configured); ``strict`` makes ``echo-adk serve`` refuse to start
+    while the default lane is unhealthy. Environment: ``ECHO_ADK_MODEL_ENDPOINT``,
+    ``ECHO_ADK_MODEL_NAME``, ``ECHO_ADK_MODEL_FALLBACKS`` (a JSON list) and ``ECHO_ADK_LANES_STRICT``;
+    an explicit config value wins over the environment."""
     config: dict[str, Any] = {
-        "endpoint": os.environ.get("ECHO_ADK_MODEL_ENDPOINT", DEFAULT_LOOPBACK_ENDPOINT),
-        "model": os.environ.get("ECHO_ADK_MODEL_NAME", DEFAULT_LOOPBACK_MODEL),
+        "endpoint": os.environ.get("ECHO_ADK_MODEL_ENDPOINT") or DEFAULT_LOOPBACK_ENDPOINT,
+        "model": os.environ.get("ECHO_ADK_MODEL_NAME") or DEFAULT_LOOPBACK_MODEL,
         "timeout_s": 120.0,
         "cli": {},
+        "fallbacks": [],
+        "strict": os.environ.get("ECHO_ADK_LANES_STRICT", "").strip().lower() in _TRUE,
     }
+    if not isinstance(config["model"], str) or not MODEL_ID.match(config["model"]):
+        raise ValidationError("Invalid models configuration: ECHO_ADK_MODEL_NAME is not a valid model tag")
+    raw_fallbacks = os.environ.get("ECHO_ADK_MODEL_FALLBACKS", "").strip()
+    if raw_fallbacks and not (isinstance(value, Mapping) and "fallbacks" in value):
+        try:
+            decoded = json.loads(raw_fallbacks)
+        except json.JSONDecodeError:
+            raise ValidationError("Invalid models configuration: ECHO_ADK_MODEL_FALLBACKS must be a JSON list of {endpoint, model}")
+        _refuse_secret_fields(decoded, "ECHO_ADK_MODEL_FALLBACKS")
+        config["fallbacks"] = _fallback_lanes(decoded, "ECHO_ADK_MODEL_FALLBACKS")
     if value is None:
-        validate_endpoint(config["endpoint"])
+        config["endpoint"] = validate_endpoint(config["endpoint"])
         return config
     if not isinstance(value, Mapping):
         raise ValidationError("Invalid models configuration: must be an object")
@@ -593,10 +638,7 @@ def parse_models_config(value: Any) -> dict[str, Any]:
     extra = set(value) - set(_CONFIG_KEYS)
     if extra:
         raise ValidationError(f"Invalid models configuration: unknown field {sorted(extra)[0]!r}")
-    if "endpoint" in value:
-        config["endpoint"] = validate_endpoint(value["endpoint"])
-    else:
-        validate_endpoint(config["endpoint"])
+    config["endpoint"] = validate_endpoint(value["endpoint"] if "endpoint" in value else config["endpoint"])
     if "model" in value:
         if not isinstance(value["model"], str) or not MODEL_ID.match(value["model"]):
             raise ValidationError("Invalid models configuration: model")
@@ -606,6 +648,12 @@ def parse_models_config(value: Any) -> dict[str, Any]:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0 or timeout > 600:
             raise ValidationError("Invalid models configuration: timeout_s")
         config["timeout_s"] = float(timeout)
+    if "fallbacks" in value:
+        config["fallbacks"] = _fallback_lanes(value["fallbacks"], "fallbacks")
+    if "strict" in value:
+        if not isinstance(value["strict"], bool):
+            raise ValidationError("Invalid models configuration: strict must be true or false")
+        config["strict"] = value["strict"]
     if "cli" in value:
         cli = value["cli"]
         if not isinstance(cli, Mapping):

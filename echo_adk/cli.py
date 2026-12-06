@@ -12,6 +12,7 @@ from typing import Any, Optional
 from . import __version__
 from .agents import load_agent, load_agents_dir
 from .core.broker import GateBroker
+from .core.computer import load_backend
 from .core.lanes import check_lanes, monitor_from_config
 from .core.ledger import Ledger
 from .core.log import configure, get_logger
@@ -116,6 +117,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     problems = check_lanes(lanes, strict=bool(args.strict_lanes or config["strict"]))
     if problems:
         sys.stderr.write(json.dumps({"warning": "model_lanes_unhealthy", "problems": problems}) + "\n")
+    backend_spec = args.computer_backend or os.environ.get("ECHO_ADK_COMPUTER_BACKEND", "").strip()
     service = AdkService(
         args.agents_dir,
         args.state_dir,
@@ -123,6 +125,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         workers=args.workers,
         lanes=lanes,
         models_config=config,
+        computer_backend=load_backend(backend_spec) if backend_spec else None,
     )
     serve(service, args.host, args.port)
     return 0
@@ -187,6 +190,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict-lanes",
         action="store_true",
         help="refuse to start while the default model lane is unreachable or lacks its model tag (also ECHO_ADK_LANES_STRICT=1)",
+    )
+    serve_p.add_argument(
+        "--computer-backend",
+        default=None,
+        help="package.module:factory building a ComputerBackend; enables echo.adk.computer.* for bots (also ECHO_ADK_COMPUTER_BACKEND)",
     )
     serve_p.set_defaults(func=cmd_serve)
 

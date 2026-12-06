@@ -20,6 +20,7 @@ from .. import PROFILE, SERVICE_NAME, __version__
 from ..agents import load_agents_dir
 from ..bots.manager import BotError, BotManager, ResumeAuthority, ResumeRefused
 from ..core.broker import Broker, GateBroker
+from ..core.computer import ComputerBackend, ComputerBroker, register_computer_capabilities
 from ..core.lanes import LaneMonitor, build_lane_model, monitor_from_config
 from ..core.ledger import Ledger, MemoryStore
 from ..core.log import get_logger
@@ -96,6 +97,7 @@ class AdkService:
         lanes: Optional[LaneMonitor] = None,
         models_config: Optional[Mapping[str, Any]] = None,
         resume_authority: Optional[ResumeAuthority] = None,
+        computer_backend: Optional[ComputerBackend] = None,
     ) -> None:
         self.agents_dir = Path(agents_dir)
         self.state_dir = Path(state_dir)
@@ -117,6 +119,11 @@ class AdkService:
         self.lanes = lanes  # None only when a caller injects its own models and names no lanes
         self.model_factory = model_factory
         self._broker = broker
+        # Per-bot computers exist only when a backend is injected: without one the echo.adk.computer.*
+        # capabilities are not in the registry at all (default-deny).
+        self.computer_backend = computer_backend
+        if computer_backend is not None:
+            register_computer_capabilities(self.registry)
         self.daily_cap_usd = _daily_cap() if daily_cap_usd is None else float(daily_cap_usd)
         self._executor = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="echo-adk-run")
         self._stops: dict[str, threading.Event] = {}
@@ -143,6 +150,8 @@ class AdkService:
     def broker(self) -> Broker:
         if self._broker is None:
             self._broker = GateBroker()
+        if self.computer_backend is not None and not isinstance(self._broker, ComputerBroker):
+            self._broker = ComputerBroker(self._broker, self.computer_backend)
         return self._broker
 
     def close(self) -> None:

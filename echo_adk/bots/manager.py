@@ -5,9 +5,12 @@ CLI credentials are shared across bots and survive bot deletion): echoBots share
 
 * one Lease per bot turn, minted from the bot's own ``lease`` template (exact cap ids, no ``*``)
 * one memory scope per bot: ``bot:<bot_id>``; nothing else is written
-* no shell, no browser lane, no tokens; every turn is an ordinary governed run
+* no shared shell, no shared browser, no tokens; every turn is an ordinary governed run. A bot has a computer
+  only when the service is given a ``ComputerBackend``, and then it is that bot's own
+  (``echo_adk.core.computer``: bound to the run's ``bot_id``, never chosen by the model)
 * groups (2..6 bots) exchange messages only, round-robin over a shared transcript
-* ``DELETE`` removes the bot, its messages, its runs, its ledger/proof files, its memory and its spend
+* ``DELETE`` removes the bot, its computer, its messages, its runs, its ledger/proof files, its memory, its
+  resume audit and its spend
 * bots are created ``paused``; the owner resumes, and so may the configured head seat (owner's ruling of
   2026-12-05, :class:`ResumeAuthority`); every resume attempt is audited with who and why;
   ``schedule.every_s >= 60``
@@ -347,6 +350,22 @@ class BotManager:
         """Remove every trace of the bot: record, messages, runs, ledger/proofs, memory, spend."""
         with self._lock:
             self._require(bot_id)
+            backend = self.service.computer_backend
+            if backend is not None:
+                # The bot's computer goes first: if it cannot be removed the bot is kept, so that
+                # "deleted" never means "deleted, except for a container nobody tracks any more".
+                try:
+                    backend.destroy(bot_id)
+                except Exception as exc:
+                    from ..api.service import ApiError
+
+                    log.error("bot_computer_not_destroyed", bot_id=bot_id, error=type(exc).__name__)
+                    raise ApiError(
+                        503,
+                        "unavailable",
+                        f"the bot's computer could not be removed ({type(exc).__name__}); the bot was not deleted",
+                        provider="echo-computer",
+                    ) from None
             for run in self.store.list_runs(bot_id=bot_id, limit=100000):
                 self.service.forget_run(run["run_id"])
             self.store.delete_runs_for_bot(bot_id)

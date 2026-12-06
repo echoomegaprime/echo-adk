@@ -146,12 +146,21 @@ unavailable`. Budgets are clamped to the agent lane and the service caps (120 ca
 transcript. Deliberate divergence from Grok Bots: no shared computer, no shared shell, no shared lease, no tokens;
 `DELETE` leaves nothing behind.
 
+**A computer per bot.** Started with `--computer-backend package.module:factory` (or
+`ECHO_ADK_COMPUTER_BACKEND`), the service adds four capabilities to the registry: `echo.adk.computer.exec`,
+`echo.adk.computer.fs.read`, `echo.adk.computer.fs.write` and `echo.adk.computer.browser.fetch`. They are served
+inside the ADK by `ComputerBroker`, which takes the bot from the run (`bot_id`), never from the model, and hands
+the work to the injected `ComputerBackend` (`exec`, `read_file`, `write_file`, `fetch`, `destroy`). This repo ships
+the interface, the governance and an in-memory fake for tests (`tests/fakes.py`); it ships **no container
+runtime**. Without a backend the four capabilities are not in the registry at all. Details: `docs/CONTRACT.md`.
+
 ## Layout
 
 ```
 echo_adk/
-  core/     types (primitives + Envelope + Proof), policy (default-deny), models (loopback + CLI),
-            broker (gate), runner (the loop), skills (Agent Skills loader), ledger, redact, log
+  core/     types (primitives + Envelope + Proof), policy (default-deny), models (loopback + CLI), lanes (model
+            lane monitor), broker (gate), computer (per-bot computer capabilities over an injected backend),
+            runner (the loop), skills (Agent Skills loader), ledger, redact, log
   agents/   .json loader + strict mini-YAML subset + converter
   api/      the frozen contract: service, SQLite store, loopback ThreadingHTTPServer
   bots/     echoBots manager (scheduler, inbox, groups, daily caps)
@@ -177,6 +186,7 @@ docs/       CONTRACT.md (frozen contract + implementation notes), SLICES.md (12 
 | `ECHO_ADK_STATE_DIR` | ledger, proofs, memory, SQLite | `~/.echo/echo-adk` |
 | `ECHO_ADK_CAPS_FILE` | extra `Capability` records (or `echo.caps.detail` payloads) to extend the default-deny registry | unset |
 | `ECHO_ADK_HEAD_SEAT` / `ECHO_ADK_HEAD_SEAT_RESUME` | the head-seat principal that may resume bots besides the owner / `0` withdraws that authority | `echo` / on |
+| `ECHO_ADK_COMPUTER_BACKEND` | `package.module:factory` returning a `ComputerBackend`; enables `echo.adk.computer.*` for bots | unset -> bots have no computer |
 | `ECHO_ADK_DAILY_CAP_USD` | service-wide daily spend cap across all runs and bots | `200` |
 | `ECHO_ADK_DEBUG` | `1` for debug-level JSON logs on stderr | off |
 

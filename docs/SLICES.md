@@ -68,4 +68,10 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
   are touched: this entry records the builder's reading of the order, not that decision.
 - **Default model lane.** `http://127.0.0.1:11434` with tag `huihui_ai/Qwen3.8-abliterated:27b` (was
   `http://127.0.0.1:11441` / `qwen`, where nothing listened on 2026-12-05 per the audit).
+- **Per-bot computers (audit fix 5).** The capability family lives under `echo.adk.computer.*` (not `echo.bot.*`,
+  which is the gate's notification-bot registry), is served inside the ADK and bound to the run's `bot_id`. No
+  Docker backend is shipped here: the fleet already has container lifecycle code for bot computers outside this
+  repo, and a second, untested copy in a public repo would be worse than none. A backend is injected with
+  `--computer-backend module:factory`. Open: an adapter from that code to `ComputerBackend`, the unit's hardening
+  (`IPAddressDeny`, `ProtectHome`, no Docker socket) versus a backend that drives containers, and the tier values.
 

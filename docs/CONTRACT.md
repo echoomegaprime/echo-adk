@@ -149,3 +149,52 @@ becomes "the owner or the head seat resumes".
   between cooperating seats. The shared bridge reads its principal from its own environment so a model cannot choose
   the name it is recorded under.
 
+### A computer for every bot (`echo.adk.computer.*`)
+
+Present only when the service is started with a computer backend (`--computer-backend package.module:factory` or
+`ECHO_ADK_COMPUTER_BACKEND`). Without one these ids are not in the registry: an agent that lists them is refused
+(`400 invalid`, "not in the registry (default-deny)"). They are ordinary capabilities in every other respect: an agent
+must list them, a bot's lease must scope them (exact ids), each call is one model action, one Envelope and one receipt.
+They are served inside the ADK and never sent to the Echo gate. (The gate's own `echo.bot.*` ids are a different
+system; this family deliberately lives under `echo.adk.`.)
+
+| Capability | Tier | Params | `data` of the Envelope |
+|---|---|---|---|
+| `echo.adk.computer.exec` | 1 | `argv*:[string]` (1..64, no shell), `cwd?` (workspace-relative), `timeout_s?` (1..600, default 60) | `ok` (exit 0 and not timed out), `exit_code`, `stdout`, `stderr`, `timed_out?` |
+| `echo.adk.computer.fs.read` | 0 | `path*`, `offset?` (bytes, default 0), `max_bytes?` (1..64000, default 16000) | `content`, `offset`, `next_offset`, `size`, `eof`, `how?` |
+| `echo.adk.computer.fs.write` | 1 | `path*`, `content*` (text, <= 60000 chars), `append?` | `path`, `bytes_written`, `append` |
+| `echo.adk.computer.browser.fetch` | 1 | `url*` (public http/https, no credentials), `timeout_s?` (1..120, default 30) | `ok` (status 2xx/3xx), `status`, `content_type`, `final_url`, `body` |
+
+- **Binding.** The computer is the one that belongs to the run's `bot_id`, which the service sets for a bot turn.
+  A param that tries to name a computer (`bot_id`, or any undeclared key) is `denied`. A run that is not a bot turn
+  (`POST /runs`) is `denied`: "this run is not a bot turn, so it has no computer". Group turns are bot turns.
+- **Paths** are relative to the bot's workspace: no leading `/` or `~`, no `..`, no backslash, no control characters,
+  at most 512 characters. `.echo/` is the service's own area inside the workspace: readable, not writable by the bot.
+- **URLs**: literal loopback, private, link-local and `localhost`/`.local`/`.internal` hosts are refused by the ADK;
+  the backend must refuse names that *resolve* to such addresses and must give a computer no network unless it was
+  provisioned with one.
+- **Nothing is cut.** `stdout`, `stderr` or `body` longer than 8000 characters is stored whole in the bot's workspace
+  (`.echo/outputs/<run_id>-<step>.stdout|.stderr`, `.echo/fetch/<run_id>-<step>.body`); the Envelope then carries the
+  first 8000 characters plus `<name>_complete:false`, `<name>_bytes`, `<name>_path` and `<name>_how`. `fs.read` pages
+  any file: repeat with `offset = next_offset` until `eof`. If the output cannot be stored it is returned whole.
+  (The runner still shortens what it replays to the *model* at 24000 characters per result; the Envelope in
+  `GET /runs/{id}` is complete.)
+- **Results and refusals.** A malformed request is a `denied` envelope with `data.code:"invalid"`; nothing ran and the
+  lease is not consumed. A computer that answers "no" (missing file, no network, non-zero exit, timeout) is an
+  `allowed` envelope with `ok:false`, so the bot can react. A backend failure ends the run `failed` /
+  `unavailable` with `provider:"echo-computer"`.
+- **Tiers.** `fs.read` is tier 0; `exec`, `fs.write` and `browser.fetch` are tier 1, because their effect is confined
+  to the bot's own computer. A lease made through this API has no `grant_ref`, so tier 2 would make them unusable by
+  any bot. This tiering is the builder's proposal, not a value verified with `echo.caps.detail` (these ids do not
+  exist at the gate).
+- **Restart.** The in-flight marker covers these calls: a command interrupted by a restart is never run again.
+- **`DELETE /bots/{id}`** destroys the bot's computer first. If that fails the answer is
+  `503 {error:"unavailable", provider:"echo-computer"}` and the bot is kept.
+
+**The backend** (`echo_adk.core.computer.ComputerBackend`) is five methods keyed on `bot_id`:
+`exec(bot_id, argv, *, cwd, timeout_s) -> ExecResult`, `read_file(bot_id, path, *, offset, max_bytes) -> FileChunk`,
+`write_file(bot_id, path, content, *, append) -> int`, `fetch(bot_id, url, *, timeout_s) -> FetchResult`,
+`destroy(bot_id)`. Its duties (one computer per bot, symlink-proof confinement, no shell, no host environment, no
+credentials, no network by default, complete output) are written on the protocol. **echo-adk ships no backend that
+runs anything**: only the protocol, the broker and an in-memory fake used by the tests.
+

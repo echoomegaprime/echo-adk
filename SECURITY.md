@@ -15,7 +15,7 @@ Additional posture:
 
 - The API (`echo_adk.api`) binds to loopback only and refuses any other host at both the CLI and the socket.
 - Every string that leaves the process (ledger, API, MCP, logs) passes `redact()` (key/token/secret/password assignments, `Bearer` tokens, common token shapes, private key blocks). Secret-named fields are wiped outright.
-- echoBots share nothing: one Lease per turn, one memory scope per bot (`bot:<id>`), no shell, no browser, no tokens. `DELETE /bots/{id}` removes the record, messages, runs, ledger/proof files, memory and spend.
+- echoBots share nothing: one Lease per turn, one memory scope per bot (`bot:<id>`), no tokens, and no shell or browser unless the service is given a `ComputerBackend`. With one, the `echo.adk.computer.*` capabilities reach **that bot's own computer only**: the bot is taken from the run's `bot_id`, never from model params; a run that is not a bot turn is refused; paths are workspace-relative with no `..`; fetches to loopback, private and link-local addresses are refused; every call is an Envelope with a receipt. The isolation of the computer itself (container, network, no host environment, no credentials) is the backend's duty and is spelled out on the `ComputerBackend` protocol. `DELETE /bots/{id}` removes the record, the computer, messages, runs, ledger/proof files, memory, resume audit and spend.
 - Cost: per-run budget clamped to the lane and the service caps (120 calls, 5 USD, 4800 s), per-bot `daily_cost_cap_usd <= 5` (turn refused with `budget_exceeded`), service-wide daily cap `ECHO_ADK_DAILY_CAP_USD` (default 200 USD).
 - Headless everywhere. Structured JSON logs on stderr; `ECHO_ADK_DEBUG=1` adds debug records (never credentials).
 

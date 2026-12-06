@@ -189,3 +189,78 @@ def openai_responder(replies: list[str]):
         }
 
     return respond
+
+
+class FakeComputerBackend:
+    """An in-memory ``ComputerBackend``: one dict of files per bot, a few scripted programs, scripted pages.
+
+    It records every call with the bot it was made for, which is what the isolation tests assert on."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, dict[str, bytes]] = {}
+        self.pages: dict[str, tuple[int, str, str]] = {}
+        self.calls: list[tuple[Any, ...]] = []
+        self.destroyed: list[str] = []
+        self.fail: Optional[Exception] = None
+        self.fail_destroy: Optional[Exception] = None
+        self.refuse_reserved_writes = False
+
+    def _files(self, bot_id: str) -> dict[str, bytes]:
+        return self.files.setdefault(bot_id, {})
+
+    def exec(self, bot_id, argv, *, cwd, timeout_s):
+        from echo_adk.core.computer import ExecResult
+
+        self.calls.append(("exec", bot_id, list(argv), cwd, timeout_s))
+        if self.fail is not None:
+            raise self.fail
+        program, rest = argv[0], list(argv[1:])
+        if program == "echo":
+            return ExecResult(0, " ".join(rest) + "\n", "")
+        if program == "cat":
+            data = self._files(bot_id).get(rest[0])
+            return ExecResult(1, "", f"cat: {rest[0]}: No such file or directory\n") if data is None else ExecResult(0, data.decode(), "")
+        if program == "lines":
+            return ExecResult(0, "".join(f"line {n:06d}\n" for n in range(int(rest[0]))), "")
+        if program == "sleep":
+            return ExecResult(124, "", "", timed_out=True)
+        return ExecResult(127, "", f"{program}: command not found\n")
+
+    def read_file(self, bot_id, path, *, offset, max_bytes):
+        from echo_adk.core.computer import ComputerError, utf8_page
+
+        self.calls.append(("read_file", bot_id, path, offset, max_bytes))
+        data = self._files(bot_id).get(path)
+        if data is None:
+            raise ComputerError("invalid", f"{path}: no such file")
+        return utf8_page(data, offset, max_bytes)
+
+    def write_file(self, bot_id, path, content, *, append):
+        self.calls.append(("write_file", bot_id, path, len(content), append))
+        if self.refuse_reserved_writes and path.startswith(".echo/"):
+            raise OSError("disk full")
+        files = self._files(bot_id)
+        data = content.encode("utf-8")
+        files[path] = (files.get(path, b"") + data) if append else data
+        return len(data)
+
+    def fetch(self, bot_id, url, *, timeout_s):
+        from echo_adk.core.computer import ComputerError, FetchResult
+
+        self.calls.append(("fetch", bot_id, url, timeout_s))
+        if url not in self.pages:
+            raise ComputerError("unavailable", "this computer has no network")
+        status, content_type, body = self.pages[url]
+        return FetchResult(status, content_type, body, url)
+
+    def destroy(self, bot_id):
+        self.calls.append(("destroy", bot_id))
+        if self.fail_destroy is not None:
+            raise self.fail_destroy
+        self.files.pop(bot_id, None)
+        self.destroyed.append(bot_id)
+
+
+def make_fake_computer_backend() -> FakeComputerBackend:
+    """Factory in the ``module:factory`` form ``echo-adk serve --computer-backend`` loads."""
+    return FakeComputerBackend()

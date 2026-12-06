@@ -53,6 +53,14 @@ status code that the frozen contract already defines; additions are listed in `d
   or refused, is recorded with who and why: `GET /bots/{id}/audit`, bridge tool `bot_audit`, log event
   `bot_resume`. The bridge sends its own configured principal (`ECHO_ADK_PRINCIPAL`), never a tool argument.
   `plugins/README.md` and every package's rule text now state the ruling.
+- **Per-bot computer capability family** (`echo_adk.core.computer`): `echo.adk.computer.exec`, `.fs.read`,
+  `.fs.write`, `.browser.fetch`, served by `ComputerBroker` and bound to the run's `bot_id` (never to model
+  params; a run that is not a bot turn is refused). Work is delegated to an injected `ComputerBackend` protocol
+  (`--computer-backend module:factory` / `ECHO_ADK_COMPUTER_BACKEND`); with no backend the capabilities are not in
+  the registry. Requests are validated before the lease is consumed (relative paths, no `..`, argv without a
+  shell, public http(s) URLs only); output beyond the inline budget is stored whole in the bot's workspace under
+  `.echo/` and paged with `fs.read`. `DELETE /bots/{id}` destroys the bot's computer first and refuses (`503`)
+  if it cannot. **Not shipped:** a container runtime. The interface, the governance and a fake backend are.
 
 ## [0.1.0] - 2026-11-04
 

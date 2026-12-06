@@ -173,7 +173,11 @@ def test_run_lifecycle_shapes(api):
         and re.match(r"^[0-9a-f]{64}$", proof["events_sha256"])
     )
     assert proof["actions"] == [{"cap": "echo.caps.search", "tier": 0, "verdict": "allowed", "audit_id": "audit-1"}]
-    assert proof["artifacts"] == [] and proof["receipts"] == []
+    assert proof["artifacts"] == []
+    # one receipt per capability call that reached the broker (the frozen shape only says "receipts: []")
+    (receipt,) = proof["receipts"]
+    assert receipt["capability"] == "echo.caps.search" and receipt["status"] == "ok" and receipt["audit_id"] == "audit-1"
+    assert re.match(r"^[0-9a-f]{64}$", receipt["request_sha256"]) and re.match(r"^[0-9a-f]{64}$", receipt["response_sha256"])
 
 
 def test_run_budget_clamped_to_lane_and_service_caps(api):

@@ -98,7 +98,8 @@ lease check -> [ model step -> one JSON Action -> policy -> broker -> Envelope -
   and secrets redacted.
 - **Envelope** (spec section 3, one shape for every event): `{envelope_version:1, run_id, step, kind, capability,
   tier, verdict, ok, untrusted:true, redacted, audit_id, duration_ms, needs, how, data}`.
-- **Proof**: `{run_id, lease_id, events_sha256, actions[], artifacts[], receipts[], verdict}` with
+- **Proof**: `{run_id, lease_id, events_sha256, actions[], artifacts[], receipts[], verdict}` (one receipt per
+  capability call: request hash, response hash, status, timestamps, the gate's run id) with
   `PASS` (final within budget), `FAIL` (denied / provider unavailable / budget), `UNKNOWN` (gated, stopped,
   out of steps). The ledger is append-only JSONL under the state dir.
 

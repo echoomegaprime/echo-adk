@@ -38,8 +38,10 @@ from .types import (
     Proof,
     Spent,
     ValidationError,
+    capability_receipt,
     new_id,
     now_iso,
+    request_sha256,
 )
 
 log = get_logger("runner")
@@ -202,10 +204,12 @@ class Runner:
         on_step: Optional[Callable[[Envelope], None]] = None,
         context: Optional[dict[str, Any]] = None,
         on_intent: Optional[Callable[[int, str], None]] = None,
+        on_receipt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> RunResult:
         """Run the loop. ``on_intent(step, capability)`` fires after policy allowed a capability call and
         before the broker is invoked, so a caller can journal "a call is in flight" (restart recovery
-        must never re-run a call whose outcome is unknown)."""
+        must never re-run a call whose outcome is unknown). ``on_receipt(receipt)`` fires once per
+        capability call that reached the broker; the same receipts end up in ``Proof.receipts``."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValidationError("prompt must be a non-empty string")
         if len(prompt) > MAX_PROMPT_CHARS:
@@ -226,6 +230,7 @@ class Runner:
         calls = 0
         cost = 0.0
         messages: list[dict[str, str]] = [{"role": "user", "content": prompt}]
+        receipts: list[dict[str, Any]] = []
         # Present only when the model stands in for the default lane (a configured fallback lane).
         lane_info = getattr(self.model, "lane_info", None)
 
@@ -242,6 +247,29 @@ class Runner:
             if on_step is not None:
                 on_step(env)
             log.debug("step", run_id=rid, step=env.step, kind=env.kind, verdict=env.verdict, ok=env.ok, capability=env.capability)
+
+        def emit_receipt(
+            step: int,
+            capability: str,
+            tier: Optional[int],
+            request_hash: str,
+            started: str,
+            envelope: Optional[Envelope],
+            failure: Optional[str],
+        ) -> None:
+            item = capability_receipt(
+                step=step,
+                capability=capability,
+                tier=tier,
+                request_hash=request_hash,
+                started_at=started,
+                finished_at=now_iso(),
+                envelope=envelope,
+                failure=failure,
+            )
+            receipts.append(item)
+            if on_receipt is not None:
+                on_receipt(item)
 
         def budget_denied(step: int, reason: str, needs: str) -> Envelope:
             return Envelope(
@@ -408,9 +436,13 @@ class Runner:
             # --- execute through the broker (lease consumed inside)
             if on_intent is not None:
                 on_intent(step, cap_id)
+            call_started = now_iso()
+            request_hash = request_sha256(cap_id, redact_value(action.params)[0])
+
             try:
                 env = self.broker.invoke(cap_id, action.params, lease, run_id=rid, step=step, tier=tier, context=context)
             except BrokerError as exc:
+                emit_receipt(step, cap_id, tier, request_hash, call_started, None, exc.code)
                 calls += 1
                 record(
                     Envelope(
@@ -430,6 +462,7 @@ class Runner:
                     error["provider"] = exc.provider
                 break
             calls += 1
+            emit_receipt(step, cap_id, tier, request_hash, call_started, env, None)
             record(env)
             if env.verdict != ALLOWED:
                 status = STATUS_GATED if env.verdict == GATED else STATUS_FAILED
@@ -451,7 +484,7 @@ class Runner:
             status = STATUS_DONE
         verdict = _verdict(status, final_text is not None, error)
         lease_id = lease.lease_id if lease is not None else "0" * 32
-        proof = Proof.from_envelopes(rid, lease_id, steps, verdict)
+        proof = Proof.from_envelopes(rid, lease_id, steps, verdict, receipts=receipts)
         if self.ledger is not None:
             self.ledger.write_proof(proof)
         result = RunResult(

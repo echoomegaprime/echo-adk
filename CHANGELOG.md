@@ -40,6 +40,12 @@ status code that the frozen contract already defines; additions are listed in `d
   `SECURITY.md` and the decision note in `docs/SLICES.md`).
 - `echo-adk lanes`: probe the configured lanes once and print the result (exit 0 only when the default lane is
   healthy).
+- **Run receipts.** `proof.receipts` was always `[]`. Every capability call that reaches the broker now leaves a
+  receipt `{step, capability, tier, request_sha256, response_sha256, status, http_status, started_at, finished_at,
+  duration_ms, audit_id, gate_run_id}`, written to the run record as the call returns (so it survives a crash),
+  carried in the Proof (run record, `proofs/<run_id>.json`) and returned by `GET /runs/{id}`. Hashes are over
+  redacted content. The Google ADK session's Proof carries them too. Still open from slice 6: capturing the
+  Proof to ECF and the build log.
 
 ## [0.1.0] - 2026-11-04
 

@@ -116,3 +116,19 @@ it does, treat them as service-side extensions, not as contract v2.
   carries `data.lane:{name, role:"fallback", endpoint, model, instead_of:"default", reason}` next to
   `data.answered`. Absent on the default lane, so envelopes of ordinary runs are unchanged.
 
+### Receipts (`proof.receipts`)
+
+The frozen shape is `receipts:[]`; the list is now filled. One entry per capability call that reached the broker
+(a call refused by policy never reaches it and has no receipt; its `denied`/`gated` envelope is the record):
+
+`{step, capability, tier, request_sha256, response_sha256|null, status, http_status|null, started_at, finished_at, duration_ms, audit_id|null, gate_run_id|null}`
+
+- `request_sha256` = SHA-256 of the canonical JSON (sorted keys, compact) of `{capability, params}` with `params`
+  redacted exactly as they are stored in an envelope.
+- `response_sha256` = SHA-256 of the canonical JSON of that step's envelope `data` as returned by this API, so
+  `steps[n].data` can be checked against its receipt. `null` when the broker could not complete the call.
+- `status`: `ok` (the gate answered and did not report failure), `error` (it answered with a failure), `gated` /
+  `denied` (refused by the broker's own lease check), `unavailable` / `invalid` (no answer).
+- `gate_run_id` is the gate's own `run_id` for the invocation when its answer carried one; `audit_id` as on the envelope.
+- Receipts are written to the run record as each call returns, so an interrupted run's Proof still carries them.
+

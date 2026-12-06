@@ -533,6 +533,7 @@ class AdkService:
             "stop_requested": False,
             "in_flight": None,
             "interruptions": [],
+            "receipts": [],
         }
         self.store.put_run(doc)
 
@@ -614,7 +615,8 @@ class AdkService:
                 lease_id = doc.get("lease", {}).get("lease_id") or "0" * 32
                 envelopes = steps if steps is not None else [Envelope.from_dict(s) for s in doc.get("steps", [])]
                 verdict = "FAIL" if status == STATUS_FAILED else "UNKNOWN"
-                proof = Proof.from_envelopes(run_id, lease_id, envelopes, verdict)
+                # receipts written during the run survive even when the runner never returned a Proof
+                proof = Proof.from_envelopes(run_id, lease_id, envelopes, verdict, receipts=doc.get("receipts") or ())
                 self.ledger.write_proof(proof)
             doc["status"] = status
             doc["in_flight"] = None
@@ -675,6 +677,14 @@ class AdkService:
                         current["in_flight"] = None
                     self.store.put_run(current)
 
+        def on_receipt(receipt: dict[str, Any]) -> None:
+            # Stored as soon as the call returns, so a receipt outlives a crash before the Proof is written.
+            with self._lock:
+                current = self.store.get_run(run_id)
+                if current is not None:
+                    current.setdefault("receipts", []).append(receipt)
+                    self.store.put_run(current)
+
         def on_intent(step: int, capability: str) -> None:
             # Journalled before the broker is called: after a crash, recovery must be able to tell
             # "a call may have gone out" from "nothing was sent".
@@ -696,6 +706,7 @@ class AdkService:
                 on_step=on_step,
                 context={"bot_id": doc.get("bot_id"), "group_id": doc.get("group_id")},
                 on_intent=on_intent,
+                on_receipt=on_receipt,
             )
         except ValidationError as exc:
             return self._finish(run_id, STATUS_FAILED, error={"code": "invalid", "message": str(exc)}) or doc

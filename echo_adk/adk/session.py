@@ -10,7 +10,19 @@ from typing import Any, Optional
 from ..core.broker import Broker, BrokerError
 from ..core.ledger import Ledger
 from ..core.policy import ALLOWED, CapabilityRegistry, Decision, Policy
-from ..core.types import Capability, EchoAgent, Envelope, Lease, Proof, Spent, new_id
+from ..core.redact import redact_value
+from ..core.types import (
+    Capability,
+    EchoAgent,
+    Envelope,
+    Lease,
+    Proof,
+    Spent,
+    capability_receipt,
+    new_id,
+    now_iso,
+    request_sha256,
+)
 
 
 class GovernedSession:
@@ -38,6 +50,7 @@ class GovernedSession:
         self._lock = threading.Lock()
         self._step = 0
         self.envelopes: list[Envelope] = []
+        self.receipts: list[dict[str, Any]] = []
 
     def next_step(self) -> int:
         with self._lock:
@@ -82,11 +95,15 @@ class GovernedSession:
         decision = self.evaluate(cap.id, args)
         if decision.verdict != ALLOWED:
             return self.refusal(decision, cap.id, step=step)
+        started_at = now_iso()
+        request_hash = request_sha256(cap.id, redact_value(dict(args))[0])
+        failure: Optional[str] = None
         try:
             env = self.broker.invoke(
                 cap.id, dict(args), self.lease, run_id=self.run_id, step=step, tier=cap.tier, context={"source": "echo-adk-google-adk"}
             )
         except BrokerError as exc:
+            failure = exc.code
             env = Envelope(
                 run_id=self.run_id,
                 step=step,
@@ -97,6 +114,18 @@ class GovernedSession:
                 tier=cap.tier,
                 data={"error": str(exc), "code": exc.code, "provider": exc.provider},
             )
+        self.receipts.append(
+            capability_receipt(
+                step=step,
+                capability=cap.id,
+                tier=cap.tier,
+                request_hash=request_hash,
+                started_at=started_at,
+                finished_at=now_iso(),
+                envelope=None if failure else env,
+                failure=failure,
+            )
+        )
         return self.record(env)
 
     def record_model(self, answered: Mapping[str, Any], *, ok: bool = True, error: Optional[str] = None) -> Envelope:
@@ -110,7 +139,7 @@ class GovernedSession:
             failed = any(e.verdict == "denied" or (e.verdict == ALLOWED and not e.ok) for e in self.envelopes)
             final = any(e.kind == "final" for e in self.envelopes)
             verdict = "FAIL" if failed else ("PASS" if final else "UNKNOWN")
-        proof = Proof.from_envelopes(self.run_id, self.lease.lease_id, self.envelopes, verdict)
+        proof = Proof.from_envelopes(self.run_id, self.lease.lease_id, self.envelopes, verdict, receipts=self.receipts)
         if self.ledger is not None:
             self.ledger.write_proof(proof)
         return proof

@@ -26,7 +26,8 @@ Legend: `[x]` delivered in this branch, `[~]` partially delivered (what is missi
   executions in CI.
 - [~] **6. EchoGovernancePlugin** - `before_tool` (classification/lease), `after_tool` (redact + `untrusted:true`),
   `on_*_error` (no silent retry), `after_run` (Proof to ledger). *Missing:* `after_run` -> `echo.continuity.capture`
-  + `echo.builds.log` (needs the live broker; the Proof is written locally and `receipts` stays empty).
+  + `echo.builds.log` (needs the live broker; the Proof is written locally). `receipts` is filled since 2026-12-05: one receipt per
+  capability call (see `docs/CONTRACT.md`, "Receipts").
 - [ ] **7. EchoMemoryService + EchoArtifactService** - not built. The core ships a per-scope `MemoryStore`
   (JSONL) used by bots; Crystal/ECF search+capture and MinIO/ESH artifacts are open.
 - [x] **8. Skills bridge** - Agent-Skills loader/validator (`name` <= 64 kebab + dir match, `description` <= 1024,

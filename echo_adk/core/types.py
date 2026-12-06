@@ -582,6 +582,64 @@ class Envelope:
 # --------------------------------------------------------------------------- Proof
 
 
+RECEIPT_STATUSES = ("ok", "error", "gated", "denied", "unavailable", "invalid")
+
+
+def request_sha256(capability: str, params: Any) -> str:
+    """Hash of one capability request: canonical JSON of ``{capability, params}``.
+
+    Callers pass params that have already been through ``redact_value`` so the hash can never be used
+    to confirm a guessed secret."""
+    return sha256_hex(canonical_json({"capability": capability, "params": params}))
+
+
+def capability_receipt(
+    *,
+    step: int,
+    capability: str,
+    tier: Optional[int],
+    request_hash: str,
+    started_at: str,
+    finished_at: str,
+    envelope: Optional[Envelope] = None,
+    failure: Optional[str] = None,
+) -> dict[str, Any]:
+    """The receipt of one capability call that reached the broker (``Proof.receipts`` holds one per call).
+
+    ``status`` is ``ok`` (the gate answered and did not report failure), ``error`` (it answered with a
+    failure), ``gated``/``denied`` (refused, with no effect), or ``unavailable``/``invalid`` (the broker
+    could not complete the call; then there is no response to hash). ``response_sha256`` is the hash of
+    the canonical JSON of the envelope's ``data`` exactly as stored (already redacted), so a reader can
+    check a stored step against its receipt. ``gate_run_id`` is the gate's own id for the invocation
+    when its answer carried one."""
+    if envelope is None:
+        status = failure if failure in RECEIPT_STATUSES else "unavailable"
+        response_hash, http_status, audit_id, gate_run_id, duration_ms = None, None, None, None, 0
+    else:
+        status = envelope.verdict if envelope.verdict != "allowed" else ("ok" if envelope.ok else "error")
+        response_hash = sha256_hex(canonical_json(envelope.data))
+        raw_status = envelope.data.get("http_status")
+        http_status = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
+        audit_id = envelope.audit_id
+        raw_run = envelope.data.get("run_id")
+        gate_run_id = raw_run if isinstance(raw_run, str) and 0 < len(raw_run) <= 128 else None
+        duration_ms = envelope.duration_ms
+    return {
+        "step": step,
+        "capability": capability,
+        "tier": tier,
+        "request_sha256": request_hash,
+        "response_sha256": response_hash,
+        "status": status,
+        "http_status": http_status,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_ms": duration_ms,
+        "audit_id": audit_id,
+        "gate_run_id": gate_run_id,
+    }
+
+
 @dataclass(frozen=True)
 class Proof:
     """Required output of every run. A run without a Proof did not happen (R4)."""

@@ -70,3 +70,26 @@ Choices the contract leaves open, as implemented in `echo_adk.api` and asserted 
 | `inbox_depth` | pending user messages whose run has not started |
 | Message roles | `user` (inbox), `bot` (final text of the turn), `system` (refusals and failed turns) |
 | Service identity | `GET /health` reports `profile: "ECHO_ADK"`, `service: "echo-adk-api"`, semver `version` |
+
+---
+
+## Additions after the freeze (echo-adk, 2026-12-05)
+
+Owner order 2026-12-05 ("Echo Bots and Echo ADK are to be perfected"). Everything here is **additive**: no
+field, status code or error code defined above changes, a consumer that ignores unknown keys is unaffected,
+and `tests/test_contract.py` passes unchanged in meaning. The Prime side has not yet acknowledged these; until
+it does, treat them as service-side extensions, not as contract v2.
+
+### Restart recovery (`GET /runs/{id}`)
+
+- New optional field `interruptions:[{at, prior_status:"queued"|"running", steps_recorded, reason, requeued:bool,
+  steps_discarded?, ledger_kept_as?, lease_replaced?:{expired, minted}}]`, present only when the service restarted
+  while the run was unfinished.
+- A run that could not safely be run again ends `failed` with `error:{code:"unavailable", message:"interrupted: ..."}`
+  and `proof.verdict:"FAIL"`. "Safely" means: no capability step on record and no capability call in flight
+  (the service journals an in-flight marker before every broker call). Inference alone is repeatable, so a run
+  interrupted during a model step is queued again, at most twice.
+- A bot whose turn was interrupted keeps its standing (`idle`, or `paused` if a pause was pending) with
+  `last_error` describing the interruption; it is not moved to `error`, so no resume is needed after a restart.
+  The sender gets a `system` message with the reason.
+

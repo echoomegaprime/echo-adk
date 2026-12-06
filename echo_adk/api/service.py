@@ -48,6 +48,10 @@ log = get_logger("api")
 DEFAULT_DAILY_CAP_USD = 200.0
 MAX_LIST_RUNS = 50
 MAX_LIST_MESSAGES = 200
+# A run that was mid-model-step when the process died is started again at most this many times; a run
+# that keeps taking the service down with it is failed instead of looping.
+MAX_RECOVERY_REQUEUES = 2
+INTERRUPTED = "interrupted: "
 
 
 class ApiError(Exception):
@@ -103,6 +107,9 @@ class AdkService:
         self._stops: dict[str, threading.Event] = {}
         self._lock = threading.RLock()
         self.bots = BotManager(self, tick_s=scheduler_tick_s)
+        self._boot_id = new_id()  # marks the recovery notes written by this process
+        self._recovered: set[str] = set()  # run and group ids this process has already taken back
+        self.last_recovery: dict[str, Any] = self.recover()
         if start_scheduler:
             self.bots.start()
         log.info("service_ready", agents=len(self.agents), state_dir=str(self.state_dir), daily_cap_usd=self.daily_cap_usd)
@@ -127,6 +134,163 @@ class AdkService:
             event.set()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self.store.close()
+
+    # ------------------------------------------------------------------ restart recovery
+    def recover(self) -> dict[str, Any]:
+        """Reconcile what a previous process left behind. Runs once at start, before the scheduler.
+
+        A run left ``queued`` never started: it stays queued and is submitted again. A run left
+        ``running`` is judged by its step record, which is written after every step, and by the
+        in-flight marker written before every capability call:
+
+        * a ``final`` step is on record -> the run had finished; it is closed as ``done`` (PASS)
+        * a capability step is on record, or a capability call was in flight -> it is **not** run
+          again (the call may have had an effect); it is closed as ``failed`` with
+          ``error.code = "unavailable"`` and a message starting ``interrupted:``
+        * only model steps (or none) -> inference has no side effect, so the run starts again from
+          the beginning; the interrupted attempt's ledger file is kept as ``.attempt-<n>.jsonl``
+
+        Every case appends a record to the run's ``interruptions``. Bots left ``running`` follow
+        their run: the dispatched turn is submitted again, or the bot returns to ``idle``
+        (``paused`` if a pause had been requested). Groups left unfinished resume at the first
+        turn that has no message yet. Calling this twice changes nothing the second time."""
+        report: dict[str, Any] = {
+            "at": now_iso(),
+            "runs_requeued": [],
+            "runs_completed": [],
+            "runs_interrupted": [],
+            "bots_reset": [],
+            "groups_resumed": [],
+        }
+        resubmit: list[str] = []
+        with self._lock:
+            for doc in self.store.runs_with_status((STATUS_QUEUED, STATUS_RUNNING)):
+                if doc["run_id"] in self._stops or self._recovery_noted(doc):
+                    continue  # executing in this process, or already reconciled by it (idempotent)
+                report[f"runs_{self._recover_run(doc)}"].append(doc["run_id"])
+            groups = [g["group_id"] for g in self.store.list_groups() if g.get("status") in ("queued", "running")]
+            for bot in self.store.list_bots():
+                if bot.get("status") != "running" or bot.get("active_run_id") in self._recovered:
+                    continue
+                active = self._bot_dispatched_run(bot)
+                if active is not None:
+                    bot["active_run_id"] = active
+                    resubmit.append(active)
+                else:
+                    bot["status"] = "paused" if bot.get("pause_requested") else "idle"
+                    bot["pause_requested"] = False
+                    bot["active_run_id"] = None
+                    report["bots_reset"].append(bot["bot_id"])
+                self.store.put_bot(bot)
+            for doc in self.store.runs_with_status((STATUS_QUEUED,)):
+                if not doc.get("bot_id") and not doc.get("group_id"):
+                    resubmit.append(doc["run_id"])
+        for run_id in dict.fromkeys(resubmit):
+            if run_id not in self._recovered:
+                self._recovered.add(run_id)
+                self.submit_run(run_id)
+        for group_id in groups:
+            if group_id not in self._recovered:
+                self._recovered.add(group_id)
+                report["groups_resumed"].append(group_id)
+                self.submit_group(group_id)
+        counts = {key: len(value) for key, value in report.items() if isinstance(value, list)}
+        if any(counts.values()):
+            log.warning("recovered_after_restart", **counts)
+        return report
+
+    def _recovery_noted(self, doc: Mapping[str, Any]) -> bool:
+        return any(note.get("boot") == self._boot_id for note in doc.get("interruptions") or [])
+
+    def _bot_dispatched_run(self, bot: Mapping[str, Any]) -> Optional[str]:
+        """The queued run a ``running`` bot was dispatched on, if it can still be run."""
+        active = bot.get("active_run_id")
+        run = self.store.get_run(active) if is_id(active) else None
+        if run is not None and run["status"] == STATUS_QUEUED and not run.get("group_id"):
+            return str(active)
+        # State written before ``active_run_id`` existed: a queued scheduled turn has no inbox message
+        # to bring it back, so it is the turn the bot was dispatched on.
+        orphans = [
+            r
+            for r in self.store.list_runs(bot_id=bot["bot_id"], limit=100000)
+            if r["status"] == STATUS_QUEUED and not r.get("group_id") and not r.get("message_id")
+        ]
+        return orphans[-1]["run_id"] if orphans else None
+
+    def _recover_run(self, doc: dict[str, Any]) -> str:
+        """Apply the rules of :meth:`recover` to one stranded run. Returns requeued|completed|interrupted."""
+        run_id = doc["run_id"]
+        prior = doc["status"]
+        steps: list[dict[str, Any]] = list(doc.get("steps") or [])
+        notes: list[dict[str, Any]] = list(doc.get("interruptions") or [])
+        note: dict[str, Any] = {"at": now_iso(), "boot": self._boot_id, "prior_status": prior, "steps_recorded": len(steps)}
+
+        def save(reason: str, requeued: bool) -> None:
+            note.update({"reason": reason, "requeued": requeued})
+            doc["interruptions"] = [*notes, note]
+            self.store.put_run(doc)
+
+        if prior == STATUS_QUEUED:
+            self._refresh_lease(doc, note)
+            save("the service restarted before the run started; it is still queued", True)
+            return "requeued"
+        spent = _spent_from_steps(steps)
+        final = next((s for s in steps if s.get("kind") == "final"), None)
+        if final is not None:
+            save("the run had reached its final step before the service restarted; closed from the step record", False)
+            envelopes = [Envelope.from_dict(s) for s in steps]
+            lease_id = doc.get("lease", {}).get("lease_id") or "0" * 32
+            proof = Proof.from_envelopes(run_id, lease_id, envelopes, "PASS", receipts=doc.get("receipts") or ())
+            self.ledger.write_proof(proof)
+            text = str((final.get("data") or {}).get("text") or "")
+            scope = doc.get("memory_scope")
+            if scope and all(entry.get("run_id") != run_id for entry in self.memory.read(scope, 1000)):
+                self.memory.append(scope, {"run_id": run_id, "agent": doc["agent"], "prompt": doc["prompt"][:2000], "text": text[:8000]})
+            self._finish(run_id, STATUS_DONE, steps=envelopes, proof=proof, spent=spent, final_text=text)
+            return "completed"
+        in_flight = doc.get("in_flight")
+        cap_steps = [s for s in steps if s.get("kind") == "cap"]
+        restarts = sum(1 for n in notes if n.get("prior_status") == STATUS_RUNNING and n.get("requeued"))
+        refusal: Optional[str] = None
+        if in_flight:
+            refusal = (
+                f"the service restarted while capability call {in_flight.get('capability')} (step {in_flight.get('step')}) "
+                "was in flight; its outcome is unknown, so the run was not run again"
+            )
+        elif cap_steps:
+            refusal = (
+                f"the service restarted after {len(cap_steps)} capability step(s) had been recorded; "
+                "the run was not run again so that no capability call is made twice"
+            )
+        elif restarts >= MAX_RECOVERY_REQUEUES:
+            refusal = f"the service restarted during this run {restarts + 1} times; it was not started again"
+        if refusal is not None:
+            save(refusal, False)
+            self._finish(run_id, STATUS_FAILED, error={"code": "unavailable", "message": INTERRUPTED + refusal}, spent=spent)
+            return "interrupted"
+        rotated = self.ledger.rotate(run_id)
+        if rotated is not None:
+            note["ledger_kept_as"] = rotated.name
+        note["steps_discarded"] = len(steps)
+        doc.update({"status": STATUS_QUEUED, "steps": [], "in_flight": None, "receipts": [], "spent": Spent().to_dict()})
+        self._refresh_lease(doc, note)
+        save("the service restarted during a model step; no capability call had been made, so the run starts again", True)
+        return "requeued"
+
+    def _refresh_lease(self, doc: dict[str, Any], note: dict[str, Any]) -> None:
+        """A Lease that expired while the service was down is minted again with the same scopes and limits.
+
+        Never for a Lease that carries a ``grant_ref``: a privileged grant is not extended here."""
+        try:
+            lease = Lease.from_dict(doc["lease"])
+        except (KeyError, ValidationError):
+            return
+        if not lease.expired() or lease.grant_ref is not None:
+            return
+        budget = Budget.from_dict(doc["budget"])
+        fresh = Lease.mint(doc["run_id"], lease.scopes, ttl_s=budget.max_wall_s, max_uses=lease.max_uses)
+        note["lease_replaced"] = {"expired": lease.lease_id, "minted": fresh.lease_id}
+        doc["lease"] = fresh.to_dict()
 
     # ------------------------------------------------------------------ health / agents
     def health(self) -> dict[str, Any]:
@@ -336,6 +500,8 @@ class AdkService:
             "agent_override": agent_override,
             "final_text": None,
             "stop_requested": False,
+            "in_flight": None,
+            "interruptions": [],
         }
         self.store.put_run(doc)
 
@@ -420,6 +586,7 @@ class AdkService:
                 proof = Proof.from_envelopes(run_id, lease_id, envelopes, verdict)
                 self.ledger.write_proof(proof)
             doc["status"] = status
+            doc["in_flight"] = None
             doc["finished_at"] = now_iso()
             doc["error"] = error
             doc["proof"] = proof.to_dict()
@@ -473,6 +640,17 @@ class AdkService:
                 current = self.store.get_run(run_id)
                 if current is not None:
                     current["steps"].append(env.to_dict())
+                    if env.kind == "cap":
+                        current["in_flight"] = None
+                    self.store.put_run(current)
+
+        def on_intent(step: int, capability: str) -> None:
+            # Journalled before the broker is called: after a crash, recovery must be able to tell
+            # "a call may have gone out" from "nothing was sent".
+            with self._lock:
+                current = self.store.get_run(run_id)
+                if current is not None:
+                    current["in_flight"] = {"step": step, "capability": capability, "at": now_iso()}
                     self.store.put_run(current)
 
         try:
@@ -486,6 +664,7 @@ class AdkService:
                 memory_scope=doc.get("memory_scope"),
                 on_step=on_step,
                 context={"bot_id": doc.get("bot_id"), "group_id": doc.get("group_id")},
+                on_intent=on_intent,
             )
         except ValidationError as exc:
             return self._finish(run_id, STATUS_FAILED, error={"code": "invalid", "message": str(exc)}) or doc
@@ -516,6 +695,8 @@ class AdkService:
             out["proof"] = doc["proof"]
         if doc.get("error"):
             out["error"] = doc["error"]
+        if doc.get("interruptions"):
+            out["interruptions"] = [{k: v for k, v in note.items() if k != "boot"} for note in doc["interruptions"]]
         return out
 
     def get_run(self, run_id: str) -> dict[str, Any]:
@@ -550,7 +731,7 @@ class AdkService:
 
     def forget_run(self, run_id: str) -> None:
         """Delete a run's ledger and proof files (used when a bot is deleted)."""
-        for path in (self.state_dir / "ledger" / f"{run_id}.jsonl", self.state_dir / "proofs" / f"{run_id}.json"):
+        for path in (*self.ledger.files(run_id), self.state_dir / "proofs" / f"{run_id}.json"):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -578,6 +759,13 @@ class AdkService:
             return self.bots.create_group(body)
         except BotError as exc:
             raise ApiError(400, "invalid", str(exc))
+
+
+def _spent_from_steps(steps: list[dict[str, Any]]) -> Spent:
+    """What a run had spent according to its step record (wall time is not recoverable)."""
+    calls = sum(1 for s in steps if s.get("kind") in ("model", "cap") and (s.get("kind") == "model" or s.get("capability")))
+    cost = sum(float((s.get("data") or {}).get("cost_usd") or 0.0) for s in steps if s.get("kind") == "model")
+    return Spent(calls, cost, 0.0)
 
 
 def _limit(value: Any, maximum: int) -> int:

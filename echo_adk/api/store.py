@@ -126,6 +126,13 @@ class Store:
             rows = self._db.execute(sql, args).fetchall()
         return [json.loads(r[0]) for r in rows]
 
+    def runs_with_status(self, statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Runs in any of ``statuses``, oldest first (restart recovery works in creation order)."""
+        marks = ",".join("?" for _ in statuses)
+        with self._lock:
+            rows = self._db.execute(f"SELECT doc FROM runs WHERE status IN ({marks}) ORDER BY seq ASC", statuses).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     def count_runs(self, status: Optional[str] = None, statuses: Optional[tuple[str, ...]] = None) -> int:
         with self._lock:
             if statuses:
@@ -222,6 +229,11 @@ class Store:
         with self._lock:
             row = self._db.execute("SELECT doc FROM groups WHERE group_id=?", (group_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def list_groups(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT doc FROM groups ORDER BY created_seq ASC").fetchall()
+        return [json.loads(r[0]) for r in rows]
 
     # ----------------------------------------------------------------- spend
     def add_spend(self, scope: str, usd: float, day: Optional[str] = None) -> float:

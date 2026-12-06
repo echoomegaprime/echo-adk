@@ -334,6 +334,7 @@ class BotManager:
             log.warning("bot_turn_refused", bot_id=bot["bot_id"], run_id=run_id, reason=reason)
             return
         bot["status"] = "running"
+        bot["active_run_id"] = run_id  # restart recovery submits exactly this turn again
         bot["last_dispatch_ts"] = float(current)
         self.store.put_bot(bot)
         self.service.submit_run(run_id)
@@ -368,8 +369,14 @@ class BotManager:
             if spent:
                 self.store.add_spend(f"bot:{bot_id}", spent)
             bot["last_run_at"] = run.get("finished_at") or now_iso()
-            if run.get("status") == "failed":
-                error = run.get("error") or {}
+            bot["active_run_id"] = None
+            error = run.get("error") or {}
+            if run.get("status") == "failed" and str(error.get("message", "")).startswith("interrupted: "):
+                # A restart is not the bot's failure: it keeps the standing it had (resumed, or pausing).
+                bot["status"] = "paused" if bot.get("pause_requested") else "idle"
+                bot["pause_requested"] = False
+                bot["last_error"] = f"{error.get('code', 'failed')}: {error.get('message', '')}"[:500]
+            elif run.get("status") == "failed":
                 bot["status"] = "error"
                 bot["last_error"] = f"{error.get('code', 'failed')}: {error.get('message', '')}"[:500]
             elif bot.get("pause_requested"):
@@ -451,7 +458,13 @@ class BotManager:
         group["status"] = "running"
         self.store.put_group(group)
         failures = 0
+        spoken = {m["bot_id"] for m in group["messages"]}  # non-empty only when resuming after a restart
         for bot_id, run_id in zip(group["bots"], group["run_ids"], strict=False):
+            if bot_id in spoken:
+                earlier = self.store.get_run(run_id)
+                if earlier is None or earlier["status"] == "failed":
+                    failures += 1
+                continue
             bot = self.store.get_bot(bot_id)
             if bot is None:
                 failures += 1
@@ -463,11 +476,16 @@ class BotManager:
                 "Give your contribution as the final text."
             )
             run = self.store.get_run(run_id)
-            if run is None or run["status"] != "queued":
+            if run is None or run["status"] == "running":
                 failures += 1
                 continue
             budget_usd = float(run.get("budget", {}).get("max_cost_usd", 0.0))
-            if not self._daily_cap_ok(bot, budget_usd):
+            if run["status"] != "queued":
+                # The turn ended before a restart and its message was never written: record it now.
+                text = run.get("final_text") or f"[{run['status']}] {(run.get('error') or {}).get('message', 'no final answer')}"
+                if run["status"] == "failed":
+                    failures += 1
+            elif not self._daily_cap_ok(bot, budget_usd):
                 self.service.refuse_run(run_id, "budget_exceeded", f"daily_cost_cap_usd {bot['daily_cost_cap_usd']} reached")
                 text = "[refused] daily cost cap reached"
                 failures += 1

@@ -2,6 +2,24 @@
 
 All notable changes to echo-adk. The format follows Keep a Changelog; versions follow SemVer.
 
+## [Unreleased]
+
+Owner order 2026-12-05: Echo Bots and Echo ADK are to be perfected. Nothing below changes a field or a
+status code that the frozen contract already defines; additions are listed in `docs/CONTRACT.md`
+("Additions after the freeze").
+
+### Fixed
+- **Restart recovery.** A run left `queued` or `running` and a bot left `running` by a dead process were
+  stranded for good (`tick` only dispatches `idle` bots and nothing looked at old runs). `AdkService.recover()`
+  now runs at start: queued runs are submitted again; a run interrupted during a model step starts again
+  (at most twice); a run with a recorded capability step, or with a capability call in flight, is closed as
+  `failed` / `unavailable` with a message starting `interrupted:` and is never run again; a run that had
+  reached its final step is closed as `done`. Bots follow their run and return to `idle` (or `paused` when a
+  pause was pending), never to `error`. Unfinished groups resume at the first bot without a message. Every
+  case is recorded in the run's `interruptions`; the interrupted attempt's ledger file is kept as
+  `<run_id>.attempt-<n>.jsonl`. A Lease that expired during the downtime is minted again with the same scopes
+  (never one that carries a `grant_ref`).
+
 ## [0.1.0] - 2026-11-04
 
 First bootstrap of the Echo Agent Development Kit (Commander order 2026-11-04).

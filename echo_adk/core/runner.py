@@ -201,7 +201,11 @@ class Runner:
         memory_scope: Optional[str] = None,
         on_step: Optional[Callable[[Envelope], None]] = None,
         context: Optional[dict[str, Any]] = None,
+        on_intent: Optional[Callable[[int, str], None]] = None,
     ) -> RunResult:
+        """Run the loop. ``on_intent(step, capability)`` fires after policy allowed a capability call and
+        before the broker is invoked, so a caller can journal "a call is in flight" (restart recovery
+        must never re-run a call whose outcome is unknown)."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValidationError("prompt must be a non-empty string")
         if len(prompt) > MAX_PROMPT_CHARS:
@@ -395,6 +399,8 @@ class Runner:
                 break
 
             # --- execute through the broker (lease consumed inside)
+            if on_intent is not None:
+                on_intent(step, cap_id)
             try:
                 env = self.broker.invoke(cap_id, action.params, lease, run_id=rid, step=step, tier=tier, context=context)
             except BrokerError as exc:
